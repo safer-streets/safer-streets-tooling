@@ -43,9 +43,24 @@ OAs nationally.
   it would duplicate a relation the boundaries already give exactly, here with no OA unresolved.
 - **The step reads only `oac_features`**, not `oac` or the centroids. The labels aren't needed, and
   `beahiv_oac` already checks that the features reproduce them.
+- **Raw features, so differences within a class are kept on purpose.** Most of the score is variation
+  between OAs of the *same* class:
+  - LSOAs whose OAs all share one supergroup have median diversity 0.89 (IQR 0.80–1.01). Those spanning
+    three have 1.08 (0.98–1.18). Even LSOAs whose OAs all share one group score 0.84, against 1.00 overall.
+  - The ranking agrees only loosely with distances between the OAs' supergroup or group centroids (rank
+    correlation 0.48 / 0.56).
+
+  Some of that is sampling noise in census percentages for ~300 people, which is why the ranking can look
+  random when eyeballed. But differences the classification smooths over are exactly what this measure is
+  meant to capture, so it was kept. Replacing each OA by its group centroid (0 when every OA shares a
+  group) was considered and rejected for that reason.
+- **No population weighting.** OAs are already roughly equal in population (5th–95th percentile
+  190–475), so weighting by `residential_population` gave rank correlation 0.985 with the unweighted
+  score. It only reshuffled the top 1% (66% kept). That top 1% leans on communal establishments: for 29%
+  of those LSOAs the most outlying OA is mostly communal (care homes, student halls), against 1% overall.
+  Population weights would make the largest of those OAs count *more*.
 
 **Follow-ups**:
-- Population weighting (`residential_population` per OA).
 - The same step could cover MSOA / LAD / PFA by iterating `ons_hierarchy.above("oa21cd")`.
 
 ## OAC on the BEAHIV grid (`oac_features`, `oac_centroids`; `beahiv_oac` → `bh350eef_oa21`, `bh350eef_oac`)
