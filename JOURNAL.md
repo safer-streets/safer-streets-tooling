@@ -7,6 +7,42 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC diversity per LSOA (`lsoa_oac_diversity` → `lsoa21cd_oac_diversity`)
+
+**Why**: To indicate how homogeneous each LSOA is, i.e. whether its OAs are alike or mixed. LSOA-level
+attributes such as IMD describe the whole LSOA, and the diversity shows how far that summary fits each part.
+
+**What**: A new `Grid.ONS` transform step, `lsoa_oac_diversity`, builds `lsoa21cd_oac_diversity`: one row
+per LSOA with `spatial_id` (LSOA21 code), `diversity` and `n_oa`. `diversity` is `beahiv_oac`'s measure
+with equal weights: sum_ij |x_i − x_j| / n² over the LSOA's OA `oac_features` vectors.
+
+*Real run* (national): 1.6 s on top of the ~seconds `ons_hierarchy` build. 35,672 LSOAs, and all 188,880
+OAs resolved to an LSOA (none dropped). `n_oa` is 5 at the median (range 1–16; 2 LSOAs have a single OA, so
+diversity 0). Diversity has median 0.81, IQR 0.71–0.91 and maximum 2.05, against ~1.57 between two random
+OAs nationally.
+
+**Design decisions**:
+- **The same measure as the BEAHIV cells, unweighted.** It reuses `beahiv_oac.cell_vectors` with unit
+  weights rather than a second implementation, so the two can't drift and the values share a scale. A
+  cell weights by overlap area because it holds slivers of OAs; an LSOA holds whole OAs, and area weights
+  would let one large rural OA dominate. Population weighting was considered and deferred.
+- **Vectors, not labels.** A count of distinct classes or a Simpson index over the subgroup codes was
+  considered. With ~5 OAs per LSOA those are coarse, and they treat two OAs either side of a class
+  boundary as completely different. The vector distance sees how similar they actually are.
+- **The `ons` family, OA → LSOA from `ons_hierarchy`.** It is the only OA → LSOA relation the pipeline
+  has, and it is only available in the transform. Downloading the ONS lookup as an extract was rejected:
+  it would duplicate a relation the boundaries already give exactly, here with no OA unresolved.
+- **The step reads only `oac_features`**, not `oac` or the centroids. The labels aren't needed, and
+  `beahiv_oac` already checks that the features reproduce them.
+
+**Follow-ups**:
+- **The measure scales with `n_oa`.** Summing over ordered pairs including i = j means an LSOA's value is
+  (n−1)/n times its mean distance between distinct OAs. A 4-OA LSOA scores 0.75× and a 6-OA one 0.83×,
+  for the same spread. This matches the BEAHIV definition, which was the requirement. If it matters,
+  dividing by n(n−1) instead of n² gives the plain mean distance between distinct OAs (undefined for one OA).
+- Population weighting (`residential_population` per OA).
+- The same step could cover MSOA / LAD / PFA by iterating `ons_hierarchy.above("oa21cd")`.
+
 ## OAC on the BEAHIV grid (`oac_features`, `oac_centroids`; `beahiv_oac` → `bh350eef_oa21`, `bh350eef_oac`)
 
 **Why**: The OAC labels OAs, but the analysis unit is the BEAHIV cell. A cell needs its own OAC subgroup,
