@@ -2,15 +2,21 @@
 
 One row per LSOA: ``spatial_id`` (the LSOA21 code), ``diversity`` and ``n_oa``, the number of its OAs.
 
-``diversity`` is :mod:`.beahiv_oac`'s measure with every OA weighted equally: the mean pairwise distance
-between the LSOA's OA ``oac_features`` vectors, sum_ij |x_i - x_j| / n², over ordered pairs (so the
-i = j zeros count, as in the BEAHIV measure). It is 0 when every OA has the same inputs. Like the BEAHIV
-measure it uses the vectors only, not the labels, so two OAs either side of a class boundary count as
-close rather than as "different classes". It is on the same scale as ``bh350eef_oac.diversity``.
+``diversity`` is the mean distance between the LSOA's distinct pairs of OAs, measured on their
+``oac_features`` vectors: sum_{i != j} |x_i - x_j| / (n(n-1)). It is 0 when every OA has the same inputs,
+and for an LSOA of one OA, which has no pairs. Like :mod:`.beahiv_oac`'s measure it uses the vectors
+only, not the labels, so two OAs either side of a class boundary count as close rather than as
+"different classes".
 
-The weights are equal for now. A BEAHIV cell weights its OAs by the area of each inside it, because a
-cell holds slivers of OAs; an LSOA holds whole OAs, so area would only let a large rural OA dominate.
-Weighting by population is a possible later refinement.
+It differs from the BEAHIV measure in two ways, both because an LSOA holds whole OAs where a cell holds
+parts of them:
+
+- Equal weights, not area. Area would only let a large rural OA dominate. Weighting by population is a
+  possible later refinement.
+- Distinct pairs only (divide by n(n-1), not n²). The BEAHIV sum includes each OA paired with itself,
+  which is right for area shares: a cell that is 99% one OA should score near 0, not the full distance to
+  its 1% sliver. With equal weights those self-pairs only scale the result by (n-1)/n, so an LSOA with
+  more OAs would score higher for the same spread.
 
 OA → LSOA is read off :mod:`.ons_hierarchy` (each OA's inner point in the LSOA layer). The few coastal OAs
 whose point misses every LSOA polygon are left out, and ``n_oa`` counts only the OAs that were used.
@@ -33,12 +39,15 @@ def _available(con: duckdb.DuckDBPyConnection) -> bool:
 
 
 def lsoa_diversity(lsoa: np.ndarray, oa: np.ndarray, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Each LSOA's unweighted OAC diversity and OA count.
+    """Each LSOA's OAC diversity (the mean distance between its distinct pairs of OAs) and OA count.
 
     ``lsoa`` / ``oa`` are the (LSOA, OA) pairs, ``oa`` indexing rows of X, sorted by LSOA. Returns
     ``(lsoas, diversity, n_oa)`` with one entry per distinct LSOA, in sorted order.
     """
-    lsoas, _, diversity, n_oa = cell_vectors(lsoa, oa, np.ones(len(lsoa)), X)
+    lsoas, _, over_all_pairs, n_oa = cell_vectors(lsoa, oa, np.ones(len(lsoa)), X)
+    # cell_vectors averages over all n² ordered pairs, the n zero self-pairs included; rescale to the
+    # n(n-1) distinct ones. A lone OA has none, and is 0.
+    diversity = np.divide(over_all_pairs * n_oa, n_oa - 1, out=np.zeros_like(over_all_pairs), where=n_oa > 1)
     return lsoas, diversity, n_oa
 
 
@@ -85,7 +94,7 @@ STEP = TransformStep(
     build=build,
     outputs=outputs,
     grid=Grid.ONS,
-    description="OAC diversity per LSOA: the unweighted mean pairwise distance between its OAs' OAC input "
-    "vectors, and its OA count.",
+    description="OAC diversity per LSOA: the mean distance between its distinct pairs of OAs' OAC input "
+    "vectors (0 for one OA), and its OA count.",
     extract_inputs=INPUTS,
 )

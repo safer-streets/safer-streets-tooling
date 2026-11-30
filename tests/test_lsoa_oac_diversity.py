@@ -63,15 +63,19 @@ def test_lsoa_diversity_hand_worked():
     )
     assert list(lsoas) == ["A", "B"]
     assert list(n_oa) == [3, 1]
-    # every ordered pair weighted 1/n²: 2 * (5 + 5 + 10) / 9
-    np.testing.assert_allclose(diversity, [40 / 9, 0.0])
+    # the mean of the three distinct pairs, (5 + 5 + 10) / 3; a lone OA has no pairs, and is 0
+    np.testing.assert_allclose(diversity, [20 / 3, 0.0])
 
 
-def test_two_oas_match_a_beahiv_cell_split_half_and_half():
-    # two OAs, 5 apart: 2 * (1/2)(1/2) * 5, the BEAHIV measure for a cell split half and half
-    X = np.array([[0.0, 0.0], [3.0, 4.0]])
-    _, diversity, _ = lsoa_oac_diversity.lsoa_diversity(np.array(["A", "A"]), np.array([1, 0]), X)
-    np.testing.assert_allclose(diversity, [2.5])
+def test_same_spread_scores_the_same_whatever_the_oa_count():
+    # every pair 5 apart, with two OAs and with three (an equilateral triangle): both score 5, where
+    # dividing by n² would give 2.5 and 3.33
+    two = np.array([[0.0, 0.0], [3.0, 4.0]])
+    _, d2, _ = lsoa_oac_diversity.lsoa_diversity(np.array(["A", "A"]), np.array([0, 1]), two)
+    np.testing.assert_allclose(d2, [5.0])
+    tri = np.array([[0.0, 0.0], [5.0, 0.0], [2.5, 2.5 * np.sqrt(3)]])
+    _, d3, _ = lsoa_oac_diversity.lsoa_diversity(np.array(["A"] * 3), np.array([0, 1, 2]), tri)
+    np.testing.assert_allclose(d3, [5.0])
 
 
 # --- the step -------------------------------------------------------------------------------------
@@ -101,7 +105,7 @@ def test_diversity_per_lsoa():
     assert list(result.columns) == ["diversity", "n_oa"]
     assert list(result.index) == ["E01000001", "E01000002"]
     assert list(result.n_oa) == [3, 1]
-    np.testing.assert_allclose(result.diversity, [40 / 9, 0.0])
+    np.testing.assert_allclose(result.diversity, [20 / 3, 0.0])
 
 
 def test_not_rebuilt_when_cached_and_not_replacing():
@@ -123,7 +127,7 @@ def test_oas_without_an_lsoa_are_left_out():
     lsoa_oac_diversity.build(con, True)
     result = con.execute(f"SELECT * FROM {lsoa_oac_diversity.TABLE}").df().set_index("spatial_id")
     assert list(result.n_oa) == [2, 1]
-    np.testing.assert_allclose(result.diversity, [2.5, 0.0])
+    np.testing.assert_allclose(result.diversity, [5.0, 0.0])
 
 
 def test_fails_when_an_oa_has_no_features():

@@ -13,19 +13,28 @@ Write the entry as part of the change, not after the fact.
 attributes such as IMD describe the whole LSOA, and the diversity shows how far that summary fits each part.
 
 **What**: A new `Grid.ONS` transform step, `lsoa_oac_diversity`, builds `lsoa21cd_oac_diversity`: one row
-per LSOA with `spatial_id` (LSOA21 code), `diversity` and `n_oa`. `diversity` is `beahiv_oac`'s measure
-with equal weights: sum_ij |x_i − x_j| / n² over the LSOA's OA `oac_features` vectors.
+per LSOA with `spatial_id` (LSOA21 code), `diversity` and `n_oa`. `diversity` is the mean distance between
+the LSOA's distinct pairs of OAs on their `oac_features` vectors, sum_{i≠j} |x_i − x_j| / (n(n−1)), and 0
+for an LSOA of one OA.
 
-*Real run* (national): 1.6 s on top of the ~seconds `ons_hierarchy` build. 35,672 LSOAs, and all 188,880
+*Real run* (national): 2 s on top of the ~seconds `ons_hierarchy` build. 35,672 LSOAs, and all 188,880
 OAs resolved to an LSOA (none dropped). `n_oa` is 5 at the median (range 1–16; 2 LSOAs have a single OA, so
-diversity 0). Diversity has median 0.81, IQR 0.71–0.91 and maximum 2.05, against ~1.57 between two random
+diversity 0). Diversity has median 1.00, IQR 0.89–1.12 and maximum 2.57, against ~1.57 between two random
 OAs nationally.
 
 **Design decisions**:
-- **The same measure as the BEAHIV cells, unweighted.** It reuses `beahiv_oac.cell_vectors` with unit
-  weights rather than a second implementation, so the two can't drift and the values share a scale. A
-  cell weights by overlap area because it holds slivers of OAs; an LSOA holds whole OAs, and area weights
-  would let one large rural OA dominate. Population weighting was considered and deferred.
+- **The BEAHIV measure's vectors and distance, unweighted.** It reuses `beahiv_oac.cell_vectors` with unit
+  weights rather than a second implementation of the pairwise distances. A cell weights by overlap area
+  because it holds slivers of OAs; an LSOA holds whole OAs, and area weights would let one large rural OA
+  dominate. Population weighting was considered and deferred.
+- **Distinct pairs, n(n−1), not the BEAHIV n².** The first version kept the BEAHIV sum over all ordered
+  pairs including i = j. With equal weights those self-pairs only scale the result by (n−1)/n. On the real
+  data that pushed the median from 0.71 at 4 OAs to 0.92 at 7, and the correlation with `n_oa` was 0.45;
+  distinct pairs bring it to 0.24, which is plausibly real (LSOAs with more OAs are more mixed). A lone OA
+  has no pairs; it is defined as 0, since no spread is observed. **The BEAHIV measure keeps n²**: there the
+  weights are area shares and the self-pairs are what keep a cell that is 99% one OA near 0. The
+  distinct-pair version for weights (dividing by 1 − Σw²) would score that cell the full distance to its
+  1% sliver, the same as a 50/50 cell. So the two diversities are no longer on the same scale.
 - **Vectors, not labels.** A count of distinct classes or a Simpson index over the subgroup codes was
   considered. With ~5 OAs per LSOA those are coarse, and they treat two OAs either side of a class
   boundary as completely different. The vector distance sees how similar they actually are.
@@ -36,10 +45,6 @@ OAs nationally.
   `beahiv_oac` already checks that the features reproduce them.
 
 **Follow-ups**:
-- **The measure scales with `n_oa`.** Summing over ordered pairs including i = j means an LSOA's value is
-  (n−1)/n times its mean distance between distinct OAs. A 4-OA LSOA scores 0.75× and a 6-OA one 0.83×,
-  for the same spread. This matches the BEAHIV definition, which was the requirement. If it matters,
-  dividing by n(n−1) instead of n² gives the plain mean distance between distinct OAs (undefined for one OA).
 - Population weighting (`residential_population` per OA).
 - The same step could cover MSOA / LAD / PFA by iterating `ons_hierarchy.above("oa21cd")`.
 
