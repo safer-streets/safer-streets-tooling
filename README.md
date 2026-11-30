@@ -176,6 +176,7 @@ flowchart LR
    bh350eef_osm_buildings_lookup
    bh350eef_oa21
    bh350eef_oac
+   lsoa21cd_oac_diversity
 
    direction LR
 
@@ -294,13 +295,19 @@ flowchart LR
     oac_features --> bh350eef_oac
     oac_centroids --> bh350eef_oac
     oac -.-> bh350eef_oac
+    oac_features --> lsoa21cd_oac_diversity
+    police_force_areas --> lsoa21cd_oac_diversity
+    local_authority_districts --> lsoa21cd_oac_diversity
+    msoa_2021 --> lsoa21cd_oac_diversity
+    lsoa_2021 --> lsoa21cd_oac_diversity
+    output_areas_2021 --> lsoa21cd_oac_diversity
 
     %% colour by phase, tuned for dark backgrounds (white text on saturated fills, light strokes)
     classDef extract fill:#1f6feb,stroke:#79c0ff,stroke-width:1px,color:#ffffff;
     classDef transform fill:#8957e5,stroke:#d2a8ff,stroke-width:1px,color:#ffffff;
     classDef deprecated fill:#6e7681,stroke:#d2a8ff,stroke-width:1px,stroke-dasharray:4 3,color:#ffffff;
     class crime_data,crime_coverage,police_force_areas,local_authority_districts,msoa_2021,lsoa_2021,output_areas_2021,open_greenspace,land_cover,osm_landuse,osm_buildings,buildings,retail_centres,open_roads,poi,naptan,station_usage,food_outlets,streetlights,cctv,schools,imd_scores_pct,oac,oac_classification,oac_features,oac_centroids,workplace_population,residential_population,bh350eef,hotspots extract;
-    class h3r9_crime_counts,geog_crime_counts,beahiv_counts_other,h3r9_streetlight_counts,h3r9_building_counts,h3r9_population_counts,h3r9_geogs,hotspot_counts,hotspot_geo_lookups,hotspot_lookups,hotspots_geogs,hotspots_descriptions,bh350eef_crime_counts,beahiv_geo_lookups,beahiv_lookups,bh350eef_geogs,bh350eef_descriptions,bh350eef_osm_landuse_lookup,bh350eef_osm_buildings_lookup,bh350eef_oa21,bh350eef_oac transform;
+    class h3r9_crime_counts,geog_crime_counts,beahiv_counts_other,h3r9_streetlight_counts,h3r9_building_counts,h3r9_population_counts,h3r9_geogs,hotspot_counts,hotspot_geo_lookups,hotspot_lookups,hotspots_geogs,hotspots_descriptions,bh350eef_crime_counts,beahiv_geo_lookups,beahiv_lookups,bh350eef_geogs,bh350eef_descriptions,bh350eef_osm_landuse_lookup,bh350eef_osm_buildings_lookup,bh350eef_oa21,bh350eef_oac,lsoa21cd_oac_diversity transform;
     class h3_retail_centres_lookup,hotspots_retail_centre_lookup,bh350eef_retail_centre_lookup deprecated;
 ```
 
@@ -441,6 +448,19 @@ cell's OA vectors (0 for a cell inside one OA). Area weights treat an OA's popul
 over it, so a cell overlapping only the empty part of an OA (e.g. a care home's grounds) can still score
 high.
 
+The `lsoa_oac_diversity` transform step (`--grid ons`) gives a matching measure per LSOA, as an indication
+of how homogeneous each LSOA is. `lsoa21cd_oac_diversity` has one row per LSOA with `spatial_id` (the LSOA21
+code), `diversity` and `n_oa`. `diversity` is the mean distance between the LSOA's distinct pairs of OAs
+on the same vectors, and 0 for an LSOA of one OA. An LSOA holds whole OAs (about 5 on average), so it
+differs from the cell measure in two ways:
+
+- Every OA is weighted equally rather than by area. Population weighting is a possible refinement.
+- It averages over distinct pairs. Including each OA paired with itself (right for a cell's area shares)
+  would only scale the result by (n−1)/n, so LSOAs with more OAs would score higher for the same spread.
+
+OA → LSOA comes from the boundary layers (each OA's inner point in the LSOA layer), so the few coastal OAs
+whose point misses every LSOA are left out of `n_oa`.
+
 Geometry is British National Grid (EPSG:27700) by convention; the DuckDB GeoParquet writer tags it
 `OGC:CRS84`, which is stripped to a bare `GEOMETRY` when the transform imports it (the coordinates are
 the contract).
@@ -559,6 +579,7 @@ each exposing a `STEP`. Each step writes the relations it produces out as parque
 | `beahiv_osm_landuse` | [beahiv_osm_landuse.py](src/safer_streets_tooling/transform/beahiv_osm_landuse.py) | `beahiv` | `bh350eef_osm_landuse_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_osm_buildings` | [beahiv_osm_buildings.py](src/safer_streets_tooling/transform/beahiv_osm_buildings.py) | `beahiv` | `bh350eef_osm_buildings_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`) — every cell an OA touches, not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
+| `lsoa_oac_diversity` | [lsoa_oac_diversity.py](src/safer_streets_tooling/transform/lsoa_oac_diversity.py) | `ons` | `lsoa21cd_oac_diversity` (`spatial_id`, `diversity`, `n_oa`) — the mean OAC distance between each LSOA's distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 
 ### Spatial units
 

@@ -37,6 +37,7 @@ from safer_streets_tooling.transform import (
     hotspot_geogs,
     hotspot_lookups,
     hotspot_retail_centre_lookups,
+    lsoa_oac_diversity,
     overlap_lookups,
     population_counts,
     retail_centre_lookups,
@@ -48,6 +49,7 @@ from safer_streets_tooling.transform.base import Grid, TransformStep
 STEPS: tuple[TransformStep, ...] = (
     crime_counts.STEP,
     geography_counts.STEP,  # independent: the ONS geography counts, their own family (one OA join)
+    lsoa_oac_diversity.STEP,  # independent: OAC diversity per LSOA (ons family, OA -> LSOA via ons_hierarchy)
     streetlight_counts.STEP,  # independent: counts the streetlights extract per res-9 cell
     building_counts.STEP,  # depends on crime_counts: buildings per res-9 cell, restricted to its cells
     population_counts.STEP,  # independent: OA residential + workplace population per res-9 cell via buildings

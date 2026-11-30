@@ -7,6 +7,62 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC diversity per LSOA (`lsoa_oac_diversity` → `lsoa21cd_oac_diversity`)
+
+**Why**: To indicate how homogeneous each LSOA is, i.e. whether its OAs are alike or mixed. LSOA-level
+attributes such as IMD describe the whole LSOA, and the diversity shows how far that summary fits each part.
+
+**What**: A new `Grid.ONS` transform step, `lsoa_oac_diversity`, builds `lsoa21cd_oac_diversity`: one row
+per LSOA with `spatial_id` (LSOA21 code), `diversity` and `n_oa`. `diversity` is the mean distance between
+the LSOA's distinct pairs of OAs on their `oac_features` vectors, sum_{i≠j} |x_i − x_j| / (n(n−1)), and 0
+for an LSOA of one OA.
+
+*Real run* (national): 2 s on top of the ~seconds `ons_hierarchy` build. 35,672 LSOAs, and all 188,880
+OAs resolved to an LSOA (none dropped). `n_oa` is 5 at the median (range 1–16; 2 LSOAs have a single OA, so
+diversity 0). Diversity has median 1.00, IQR 0.89–1.12 and maximum 2.57, against ~1.57 between two random
+OAs nationally.
+
+**Design decisions**:
+- **The BEAHIV measure's vectors and distance, unweighted.** It reuses `beahiv_oac.cell_vectors` with unit
+  weights rather than a second implementation of the pairwise distances. A cell weights by overlap area
+  because it holds slivers of OAs; an LSOA holds whole OAs, and area weights would let one large rural OA
+  dominate. Population weighting was considered and deferred.
+- **Distinct pairs, n(n−1), not the BEAHIV n².** The first version kept the BEAHIV sum over all ordered
+  pairs including i = j. With equal weights those self-pairs only scale the result by (n−1)/n. On the real
+  data that pushed the median from 0.71 at 4 OAs to 0.92 at 7, and the correlation with `n_oa` was 0.45;
+  distinct pairs bring it to 0.24, which is plausibly real (LSOAs with more OAs are more mixed). A lone OA
+  has no pairs; it is defined as 0, since no spread is observed. **The BEAHIV measure keeps n²**: there the
+  weights are area shares and the self-pairs are what keep a cell that is 99% one OA near 0. The
+  distinct-pair version for weights (dividing by 1 − Σw²) would score that cell the full distance to its
+  1% sliver, the same as a 50/50 cell. So the two diversities are no longer on the same scale.
+- **Vectors, not labels.** A count of distinct classes or a Simpson index over the subgroup codes was
+  considered. With ~5 OAs per LSOA those are coarse, and they treat two OAs either side of a class
+  boundary as completely different. The vector distance sees how similar they actually are.
+- **The `ons` family, OA → LSOA from `ons_hierarchy`.** It is the only OA → LSOA relation the pipeline
+  has, and it is only available in the transform. Downloading the ONS lookup as an extract was rejected:
+  it would duplicate a relation the boundaries already give exactly, here with no OA unresolved.
+- **The step reads only `oac_features`**, not `oac` or the centroids. The labels aren't needed, and
+  `beahiv_oac` already checks that the features reproduce them.
+- **Raw features, so differences within a class are kept on purpose.** Most of the score is variation
+  between OAs of the *same* class:
+  - LSOAs whose OAs all share one supergroup have median diversity 0.89 (IQR 0.80–1.01). Those spanning
+    three have 1.08 (0.98–1.18). Even LSOAs whose OAs all share one group score 0.84, against 1.00 overall.
+  - The ranking agrees only loosely with distances between the OAs' supergroup or group centroids (rank
+    correlation 0.48 / 0.56).
+
+  Some of that is sampling noise in census percentages for ~300 people, which is why the ranking can look
+  random when eyeballed. But differences the classification smooths over are exactly what this measure is
+  meant to capture, so it was kept. Replacing each OA by its group centroid (0 when every OA shares a
+  group) was considered and rejected for that reason.
+- **No population weighting.** OAs are already roughly equal in population (5th–95th percentile
+  190–475), so weighting by `residential_population` gave rank correlation 0.985 with the unweighted
+  score. It only reshuffled the top 1% (66% kept). That top 1% leans on communal establishments: for 29%
+  of those LSOAs the most outlying OA is mostly communal (care homes, student halls), against 1% overall.
+  Population weights would make the largest of those OAs count *more*.
+
+**Follow-ups**:
+- The same step could cover MSOA / LAD / PFA by iterating `ons_hierarchy.above("oa21cd")`.
+
 ## OAC on the BEAHIV grid (`oac_features`, `oac_centroids`; `beahiv_oac` → `bh350eef_oa21`, `bh350eef_oac`)
 
 **Why**: The OAC labels OAs, but the analysis unit is the BEAHIV cell. A cell needs its own OAC subgroup,
