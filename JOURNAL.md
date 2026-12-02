@@ -9,9 +9,9 @@ Write the entry as part of the change, not after the fact.
 
 ## OAC vector on the BEAHIV grid (`bh350eef_oac.embedding`)
 
-**Why**: To search for cells with similar OAC profiles (nearest neighbours under cosine distance, via
-DuckDB's `vss` HNSW index). `beahiv_oac` already computed each cell's vector to classify it, then dropped
-it, so consumers had to redo the cell x OA weighting themselves.
+**Why**: To search for cells with similar OAC profiles (nearest neighbours under cosine distance).
+`beahiv_oac` already computed each cell's vector to classify it, then dropped it, so consumers had to redo
+the cell x OA weighting themselves.
 
 **What**: `bh350eef_oac` gains an `embedding` column: the cell's overlap-area-weighted mean of its OAs'
 `oac_features`, exactly the vector the `code` is classified from, as a 60-element float32 array.
@@ -29,10 +29,30 @@ it, so consumers had to redo the cell x OA weighting themselves.
   already `FLOAT[60]` and the problem only arises after the parquet round trip.
 - **No index built in the step.** The pipeline's output is parquet, which can't hold a DuckDB index;
   building one (~35 s nationally) is left to the consumer, who also picks the metric and parameters.
+- **For interactive use, no index is needed at all.** A brute-force nearest-neighbour query
+  (`ORDER BY ... LIMIT k`) over all ~1.44m cells, measured on the regenerated parquet:
+
+  | Approach | Setup per session | Per query |
+  | --- | --- | --- |
+  | Directly on the parquet (or a view over it), `list_cosine_distance` | none | ~0.15–0.2 s |
+  | In-memory table, `embedding::FLOAT[60]`, `array_cosine_distance` | ~3 s load, ~2.5 GB | ~0.04 s |
+  | In-memory table plus HNSW index | + ~35–60 s build | ~0.004 s |
+  | HNSW index saved in a `.duckdb` file (experimental persistence) | ~0.7 s open, 1.2 GB file | ~0.003 s |
+
+  `list_cosine_distance` works on the `FLOAT[]` list the parquet returns, so the direct query needs no
+  cast. The query cell's vector can come from a subquery
+  (`(SELECT embedding FROM ... WHERE spatial_id = $cell)`), which is fine without an index; the HNSW
+  index is only used when the query vector is a constant. A query of a few hundred ms is fine for
+  looking up a cell or mapping its neighbours, so the EDA reads the parquet directly and builds no index.
+  The index is worth building only for bulk queries, e.g. the neighbours of every cell. Its experimental
+  persistence is held back because a crash while writing can corrupt the index.
 
 **Follow-ups**:
-- `bh350eef_oac.parquet` grows from a few MB to roughly 300 MB, since the floats barely compress.
-  Re-run the BEAHIV transform to regenerate it.
+- `bh350eef_oac.parquet` grows from 12 MB to 201 MB, since the floats barely compress. Re-run the
+  BEAHIV transform to regenerate it. The transform cache compares file dates only, so after a change to
+  the step's code, delete `bh350eef_oac.parquet` first; otherwise the old file is reused.
+- If bulk similarity queries are needed (e.g. the k nearest neighbours of every cell), build the HNSW
+  index then, or use a batch approach such as a matrix product over the vectors in numpy.
 
 ## OAC diversity per LSOA (`lsoa_oac_diversity` → `lsoa21cd_oac_diversity`)
 
