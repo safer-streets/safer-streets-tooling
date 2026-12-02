@@ -3,8 +3,8 @@
 - ``bh350eef_oa21`` — one row per (cell, OA): ``spatial_id``, ``oa21cd`` and ``overlap_area``, the area
   (m²) of the OA inside the cell.
 - ``bh350eef_oac`` — one row per cell: ``spatial_id``, its OAC subgroup ``code`` (the group and supergroup
-  are prefixes of it, and ``oac_classification`` decodes all three), ``diversity`` and ``n_oa``, the number
-  of OAs it overlaps.
+  are prefixes of it, and ``oac_classification`` decodes all three), ``diversity``, ``n_oa``, the number
+  of OAs it overlaps, and ``embedding``, the cell's OAC input vector as a ``FLOAT[60]`` array.
 
 Unlike the other BEAHIV steps, the cells are every cell an output area touches (~1.44m), not only the
 crime cells of :data:`~.beahiv.BEAHIV_UNIT`: they come from the ``bh350eef`` extract, which tiles the
@@ -15,6 +15,11 @@ is that vector classified the way the published labels were made: top-down neare
 supergroup, then the nearest group within it, then the nearest subgroup within that) against
 ``oac_centroids``. ``diversity`` uses the vectors only — no labels or centroids — as the weighted mean
 pairwise distance between the cell's OA vectors, sum_ij w_i w_j |x_i - x_j|: 0 for a cell inside one OA.
+
+``embedding`` keeps the vector itself, in the fixed-size float32 array DuckDB's ``vss`` HNSW index
+requires, so consumers can search for similar cells without repacking 60 columns. Parquet has no
+fixed-size list type, so the cached parquet reads back as ``FLOAT[]``: cast it (``embedding::FLOAT[60]``)
+before indexing.
 
 The overlaps are a spatial join in SQL, like the other lookups; the classification and diversity are
 vector arithmetic over 60 variables, which is plainer in numpy than as generated SQL. When ``oac`` is
@@ -136,7 +141,7 @@ def _check_against_published(con: duckdb.DuckDBPyConnection, features: pd.DataFr
 
 
 def build_oac(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
-    """Create ``bh350eef_oac`` from ``bh350eef_oa21``: each cell's OAC subgroup, diversity and OA count."""
+    """Create ``bh350eef_oac`` from ``bh350eef_oa21``: each cell's OAC subgroup, diversity, OA count and vector."""
     if not replace and table_exists(con, OAC):
         return
     centroids = con.execute("SELECT * FROM oac_centroids").df().set_index("code")
@@ -156,6 +161,8 @@ def build_oac(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
             "code": pa.array(classify(mean, centroids), type=pa.string()),
             "diversity": pa.array(diversity, type=pa.float64()),
             "n_oa": pa.array(n_oa, type=pa.int32()),
+            # a fixed-size list registers in DuckDB as FLOAT[n], the ARRAY type vss indexes
+            "embedding": pa.FixedSizeListArray.from_arrays(pa.array(mean.astype(np.float32).ravel()), mean.shape[1]),
         }
     )
     con.register("oac_cells", result)
@@ -185,6 +192,7 @@ STEP = TransformStep(
     outputs=outputs,
     grid=Grid.BEAHIV,
     description="OAC on every BEAHIV cell an OA touches: the cell x OA overlaps, and each cell's OAC subgroup "
-    "(area-weighted mean of its OAs' features, classified top-down), diversity and OA count.",
+    "(area-weighted mean of its OAs' features, classified top-down), diversity, OA count and that mean vector "
+    "as an embedding array (cast to FLOAT[60] after reading the parquet).",
     extract_inputs=(*INPUTS, "oac"),
 )
