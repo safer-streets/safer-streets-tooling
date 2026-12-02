@@ -1,3 +1,4 @@
+import re
 import tempfile
 from collections import Counter
 from datetime import date, timedelta
@@ -1212,6 +1213,42 @@ def test_transform_grid_flag_selects_families(monkeypatch, tmp_path, argv, expec
     result = CliRunner().invoke(data_pipeline.app, ["transform", *argv])
     assert result.exit_code == 0, result.output
     assert seen == [expected]
+
+
+def test_extract_list_prints_every_dataset_and_extracts_nothing(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    calls: list[str] = []
+    _cli(monkeypatch, tmp_path, calls)
+    (tmp_path / "extract").mkdir()
+    (tmp_path / "extract" / "crime_data.parquet").touch()
+
+    result = CliRunner().invoke(data_pipeline.app, ["extract", "--list"])
+    assert result.exit_code == 0, result.output
+    assert calls == []  # neither run_extract nor the index rewrite
+
+    lines = result.output.splitlines()
+    assert lines[0].split()[:4] == ["name", "required", "cached", "depends"]
+    rows = {line.split()[0]: line for line in lines[1:]}
+    assert list(rows) == [ds.name for ds in data_pipeline.DATASETS]  # registry order, one row each
+    assert rows["crime_data"].split()[1:3] == ["yes", "yes"]  # required, cached
+    assert rows["imd_scores_pct"].split()[1:4] == ["no", "no", "local_authority_districts"]
+    assert data_pipeline.BY_NAME["imd_scores_pct"].description in rows["imd_scores_pct"]
+
+
+def test_extract_rejects_an_unknown_dataset_pointing_at_list(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    calls: list[str] = []
+    _cli(monkeypatch, tmp_path, calls)
+
+    result = CliRunner().invoke(data_pipeline.app, ["extract", "--only", "no_such_dataset"])
+    assert result.exit_code != 0
+    # Typer forces Rich colour under GITHUB_ACTIONS and styles "--list" as "-" + "-list", so match the plain text.
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "no_such_dataset" in output
+    assert "--list" in output
+    assert calls == []
 
 
 def test_transform_rejects_an_unknown_grid(monkeypatch, tmp_path):

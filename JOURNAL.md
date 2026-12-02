@@ -7,6 +7,34 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## `data extract --list`
+
+**Why**: There was no way to see the valid `--only` names short of reading `extract/__init__.py` or
+triggering the error for an unknown name, which dumped every name onto one line.
+
+**What**: `data extract --list` prints each registered dataset and exits without extracting or rewriting
+the index. One row per dataset: its name, whether it's required, whether its parquet is cached, its
+`depends_on`, and its description. An unknown `--only` name now gives a short error that points to
+`--list`.
+
+**Design decisions**:
+- **A flag on `extract`, not a separate command.** The list is the menu for `extract --only`, so it lives
+  next to it. A top-level `data datasets` command would also work, but it separates the names from the
+  flag that takes them.
+- **Read entirely from `DATASETS`.** The rows follow registry order, so each dataset comes after its
+  dependencies, and the description is the same one `index.parquet` uses. Nothing is maintained by hand,
+  so the list can't drift from the code.
+- **Show whether each dataset is cached.** A plain `data extract` builds only the uncached datasets, so
+  this column also shows what a default run would do. It only checks whether the parquet exists, not
+  whether it is up to date (extract has no staleness check).
+- **Plain aligned text, no table library.** The rest of the CLI prints plain lines. The description
+  column is left unpadded and unwrapped, so long ones run off a narrow terminal rather than breaking the
+  layout.
+
+**Follow-ups**:
+- `data transform --list` for the steps (name, grid, outputs, depends_on), if wanted.
+- Shell completion of dataset names for `--only` (typer `autocompletion=`).
+
 ## OAC vector on the BEAHIV grid (`bh350eef_oac.embedding`)
 
 **Why**: To search for cells with similar OAC profiles (nearest neighbours under cosine distance).

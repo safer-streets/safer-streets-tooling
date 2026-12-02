@@ -174,22 +174,52 @@ def run_index(edir: Path, tdir: Path, out_path: Path) -> None:
     print(f"=== Done. Catalogued {count} table(s) → {out_path} ===")
 
 
+def print_datasets(edir: Path) -> None:
+    """Print every registered dataset, in ``DATASETS`` order (each after its dependencies).
+
+    One row each: the name ``--only`` takes, whether it is required, whether its parquet is already
+    cached in ``edir`` (a plain ``data extract`` builds only the uncached ones), what it depends on,
+    and its description.
+    """
+    header = ("name", "required", "cached", "depends on", "description")
+    rows = [
+        (
+            ds.name,
+            "no" if ds.optional else "yes",
+            "yes" if (edir / f"{ds.name}.parquet").exists() else "no",
+            ", ".join(ds.depends_on) or "—",
+            ds.description,
+        )
+        for ds in DATASETS
+    ]
+    # the description is left unpadded: it is last, and the longest by far
+    widths = [max(len(row[i]) for row in (header, *rows)) for i in range(len(header) - 1)]
+    for row in (header, *rows):
+        print("  ".join(cell.ljust(width) for cell, width in zip(row[:-1], widths, strict=True)) + "  " + row[-1])
+
+
 @app.command("extract")
 def extract(
     only: list[str] | None = None,
     force_download: bool = False,
     all_: bool = typer.Option(False, "--all", help="Re-extract every dataset even if its parquet exists."),
+    list_: bool = typer.Option(False, "--list", help="List the datasets (the names --only takes) and exit."),
 ) -> None:
     """(Re)build parquet intermediates under ``data_dir()/extract``.
 
     By default only *missing* parquet are built. ``--only NAME`` (repeatable) rebuilds specific
     datasets; ``--force-download`` re-fetches sources and rebuilds; ``--all`` rebuilds everything from
-    the cached downloads.
+    the cached downloads. ``--list`` prints the datasets and whether each is cached, and extracts nothing.
     """
+    if list_:
+        print_datasets(extract_dir())
+        return
     if only:
         unknown = [n for n in only if n not in BY_NAME]
         if unknown:
-            raise typer.BadParameter(f"unknown dataset(s): {', '.join(unknown)}. Known: {', '.join(BY_NAME)}")
+            raise typer.BadParameter(
+                f"unknown dataset(s): {', '.join(unknown)}. Run `data extract --list` to see the valid names."
+            )
         targets = [BY_NAME[n] for n in only]
         rebuild = True
     else:

@@ -690,6 +690,7 @@ Source lives in [src/safer_streets_tooling/](src/safer_streets_tooling/):
 uv sync
 uv run data build                       # extract any missing parquet, then transform
 uv run data extract                     # (re)build only missing parquet intermediates
+uv run data extract --list              # list the datasets (the names --only takes), whether each is cached; extracts nothing
 uv run data extract --only schools      # refresh one dataset (reads open_roads.parquet from cache)
 uv run data extract --force-download    # re-fetch every source and rebuild
 uv run data transform                   # (re)build every grid's aggregation parquet from the extract parquet
@@ -747,7 +748,8 @@ lists any it finds under a `local-only blob(s) already in phase2` warning, to be
    whose `extract(ctx)` writes `ctx.parquet(name)` (use `_common.write_geoparquet`). Give it a one-line
    `description` (required — surfaced in `index.parquet`).
 2. Register it in `src/safer_streets_tooling/extract/__init__.py` (after any `depends_on`).
-3. `data extract --only <name>` then `data transform` (and `data sync` to publish).
+3. `data extract --only <name>` then `data transform` (and `data sync` to publish). `data extract --list`
+   should now show it.
 
 ## Adding a transform step
 
