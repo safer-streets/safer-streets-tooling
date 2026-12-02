@@ -153,13 +153,16 @@ def test_overlaps_partition_each_oa(built):
 
 def test_oac_per_cell(built):
     pairs, cells = built
-    assert list(cells.columns) == ["code", "diversity", "n_oa"]
+    assert list(cells.columns) == ["code", "diversity", "n_oa", "embedding"]
     assert set(cells.index) == set(pairs.spatial_id)
     assert (cells.loc[cells.n_oa == 1, "diversity"] == 0).all()
 
     sole = pairs.groupby("spatial_id").oa21cd.agg(lambda s: s.iloc[0] if len(s) == 1 else None).dropna()
     assert (cells.loc[sole[sole == "E00000001"].index, "code"] == "1a1").all()
     assert (cells.loc[sole[sole == "E00000002"].index, "code"] == "2a1").all()
+    for oa in ("E00000001", "E00000002"):
+        for embedding in cells.loc[sole[sole == oa].index, "embedding"]:
+            np.testing.assert_allclose(embedding, FEATURES[oa])  # a cell inside one OA is that OA's vector
 
     # a cell straddling both OAs: diversity is w1 w2 |x1 - x2| over both orders, and the mean decides the code
     shared = cells[cells.n_oa == 2]
@@ -170,6 +173,15 @@ def test_oac_per_cell(built):
         w1, w2 = a["E00000001"] / a.sum(), a["E00000002"] / a.sum()
         assert row.diversity == pytest.approx(2 * w1 * w2 * np.linalg.norm(x1 - x2))
         assert row.code == beahiv_oac.classify((w1 * x1 + w2 * x2)[None], CENTROIDS)[0]
+        np.testing.assert_allclose(row.embedding, w1 * x1 + w2 * x2, rtol=1e-6)  # float32
+
+
+def test_embedding_is_a_fixed_size_float_array():
+    # vss only builds an HNSW index on a fixed-size FLOAT array, one element per OAC variable
+    con = _connect(PUBLISHED)
+    beahiv_oac.build(con, True)
+    embedding_type = con.execute(f"SELECT typeof(embedding) FROM {beahiv_oac.OAC} LIMIT 1").fetchone()
+    assert embedding_type == (f"FLOAT[{len(CENTROIDS.columns)}]",)
 
 
 def test_without_published_labels_the_check_is_skipped():

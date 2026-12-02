@@ -437,7 +437,8 @@ touches (~1.44m cells from the `bh350eef` extract, not just the crime cells the 
 - `bh350eef_oa21` — one row per (cell, OA): `spatial_id`, `oa21cd` and `overlap_area`, the m² of the OA
   inside the cell.
 - `bh350eef_oac` — one row per cell: `spatial_id`, its OAC subgroup `code` (decode it with
-  `oac_classification`; the group and supergroup are prefixes), `diversity` and `n_oa`.
+  `oac_classification`; the group and supergroup are prefixes), `diversity`, `n_oa` and `embedding`, the
+  cell's vector as a 60-element float32 array.
 
 A cell's vector is the overlap-area-weighted mean of its OAs' features, classified **top-down** against
 `oac_centroids`: the nearest supergroup, then the nearest group within it, then the nearest subgroup
@@ -447,6 +448,15 @@ differs. `diversity` uses the vectors only, not labels: the weighted mean pairwi
 cell's OA vectors (0 for a cell inside one OA). Area weights treat an OA's population as spread evenly
 over it, so a cell overlapping only the empty part of an OA (e.g. a care home's grounds) can still score
 high.
+
+`embedding` is there for similarity search, e.g. with DuckDB's `vss` HNSW index. Parquet has no fixed-size
+array type, so the column reads back from the parquet as `FLOAT[]`; cast it before building an index:
+
+```sql
+CREATE TABLE cells AS
+SELECT spatial_id, embedding::FLOAT[60] AS embedding FROM read_parquet('…/bh350eef_oac.parquet');
+CREATE INDEX cells_cosine ON cells USING HNSW (embedding) WITH (metric = 'cosine');
+```
 
 The `lsoa_oac_diversity` transform step (`--grid ons`) gives a matching measure per LSOA, as an indication
 of how homogeneous each LSOA is. `lsoa21cd_oac_diversity` has one row per LSOA with `spatial_id` (the LSOA21
@@ -578,7 +588,7 @@ each exposing a `STEP`. Each step writes the relations it produces out as parque
 | `beahiv_descriptions` | [beahiv_descriptions.py](src/safer_streets_tooling/transform/beahiv_descriptions.py) | `beahiv` | `bh350eef_descriptions` (`short_location`, `description` + the named components, including `retail_centre`) | `beahiv_lookups`, `beahiv_geogs` |
 | `beahiv_osm_landuse` | [beahiv_osm_landuse.py](src/safer_streets_tooling/transform/beahiv_osm_landuse.py) | `beahiv` | `bh350eef_osm_landuse_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_osm_buildings` | [beahiv_osm_buildings.py](src/safer_streets_tooling/transform/beahiv_osm_buildings.py) | `beahiv` | `bh350eef_osm_buildings_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
-| `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`) — every cell an OA touches, not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
+| `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — every cell an OA touches, not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 | `lsoa_oac_diversity` | [lsoa_oac_diversity.py](src/safer_streets_tooling/transform/lsoa_oac_diversity.py) | `ons` | `lsoa21cd_oac_diversity` (`spatial_id`, `diversity`, `n_oa`) — the mean OAC distance between each LSOA's distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 
 ### Spatial units

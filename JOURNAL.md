@@ -7,6 +7,33 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC vector on the BEAHIV grid (`bh350eef_oac.embedding`)
+
+**Why**: To search for cells with similar OAC profiles (nearest neighbours under cosine distance, via
+DuckDB's `vss` HNSW index). `beahiv_oac` already computed each cell's vector to classify it, then dropped
+it, so consumers had to redo the cell x OA weighting themselves.
+
+**What**: `bh350eef_oac` gains an `embedding` column: the cell's overlap-area-weighted mean of its OAs'
+`oac_features`, exactly the vector the `code` is classified from, as a 60-element float32 array.
+
+**Design decisions**:
+- **One array column rather than 60 `v01`–`v60` columns.** An HNSW index needs a single fixed-size
+  array column, so wide columns would leave every consumer to pack them again. The cost is that a
+  consumer wanting one variable indexes into the array (`embedding[7]`) instead of naming a column.
+- **float32, not float64.** `vss` only indexes `FLOAT` arrays, and float32 halves the size (~345 MB
+  uncompressed for the ~1.44m cells). The OAC inputs are given to 4 decimal places, so no precision that
+  matters is lost.
+- **Parquet doesn't keep the fixed size.** It has no fixed-size list type, so DuckDB writes the column
+  as a list and reads it back as `FLOAT[]`. Consumers cast with `embedding::FLOAT[60]` before indexing;
+  the README and the step description say so. Not cast in the step itself, since the in-memory table is
+  already `FLOAT[60]` and the problem only arises after the parquet round trip.
+- **No index built in the step.** The pipeline's output is parquet, which can't hold a DuckDB index;
+  building one (~35 s nationally) is left to the consumer, who also picks the metric and parameters.
+
+**Follow-ups**:
+- `bh350eef_oac.parquet` grows from a few MB to roughly 300 MB, since the floats barely compress.
+  Re-run the BEAHIV transform to regenerate it.
+
 ## OAC diversity per LSOA (`lsoa_oac_diversity` → `lsoa21cd_oac_diversity`)
 
 **Why**: To indicate how homogeneous each LSOA is, i.e. whether its OAs are alike or mixed. LSOA-level
