@@ -1,3 +1,4 @@
+import re
 import tempfile
 from collections import Counter
 from datetime import date, timedelta
@@ -1243,8 +1244,10 @@ def test_extract_rejects_an_unknown_dataset_pointing_at_list(monkeypatch, tmp_pa
 
     result = CliRunner().invoke(data_pipeline.app, ["extract", "--only", "no_such_dataset"])
     assert result.exit_code != 0
-    assert "no_such_dataset" in result.output
-    assert "--list" in result.output
+    # Typer forces Rich colour under GITHUB_ACTIONS and styles "--list" as "-" + "-list", so match the plain text.
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "no_such_dataset" in output
+    assert "--list" in output
     assert calls == []
 
 
