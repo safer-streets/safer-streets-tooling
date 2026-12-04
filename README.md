@@ -176,7 +176,7 @@ flowchart LR
    bh350eef_osm_buildings_lookup
    bh350eef_oa21
    bh350eef_oac
-   lsoa21cd_oac_diversity
+   lsoa21cd_oac
 
    direction LR
 
@@ -295,19 +295,20 @@ flowchart LR
     oac_features --> bh350eef_oac
     oac_centroids --> bh350eef_oac
     oac -.-> bh350eef_oac
-    oac_features --> lsoa21cd_oac_diversity
-    police_force_areas --> lsoa21cd_oac_diversity
-    local_authority_districts --> lsoa21cd_oac_diversity
-    msoa_2021 --> lsoa21cd_oac_diversity
-    lsoa_2021 --> lsoa21cd_oac_diversity
-    output_areas_2021 --> lsoa21cd_oac_diversity
+    oac_features --> lsoa21cd_oac
+    oac_centroids --> lsoa21cd_oac
+    police_force_areas --> lsoa21cd_oac
+    local_authority_districts --> lsoa21cd_oac
+    msoa_2021 --> lsoa21cd_oac
+    lsoa_2021 --> lsoa21cd_oac
+    output_areas_2021 --> lsoa21cd_oac
 
     %% colour by phase, tuned for dark backgrounds (white text on saturated fills, light strokes)
     classDef extract fill:#1f6feb,stroke:#79c0ff,stroke-width:1px,color:#ffffff;
     classDef transform fill:#8957e5,stroke:#d2a8ff,stroke-width:1px,color:#ffffff;
     classDef deprecated fill:#6e7681,stroke:#d2a8ff,stroke-width:1px,stroke-dasharray:4 3,color:#ffffff;
     class crime_data,crime_coverage,police_force_areas,local_authority_districts,msoa_2021,lsoa_2021,output_areas_2021,open_greenspace,land_cover,osm_landuse,osm_buildings,buildings,retail_centres,open_roads,poi,naptan,station_usage,food_outlets,streetlights,cctv,schools,imd_scores_pct,oac,oac_classification,oac_features,oac_centroids,workplace_population,residential_population,bh350eef,hotspots extract;
-    class h3r9_crime_counts,geog_crime_counts,beahiv_counts_other,h3r9_streetlight_counts,h3r9_building_counts,h3r9_population_counts,h3r9_geogs,hotspot_counts,hotspot_geo_lookups,hotspot_lookups,hotspots_geogs,hotspots_descriptions,bh350eef_crime_counts,beahiv_geo_lookups,beahiv_lookups,bh350eef_geogs,bh350eef_descriptions,bh350eef_osm_landuse_lookup,bh350eef_osm_buildings_lookup,bh350eef_oa21,bh350eef_oac,lsoa21cd_oac_diversity transform;
+    class h3r9_crime_counts,geog_crime_counts,beahiv_counts_other,h3r9_streetlight_counts,h3r9_building_counts,h3r9_population_counts,h3r9_geogs,hotspot_counts,hotspot_geo_lookups,hotspot_lookups,hotspots_geogs,hotspots_descriptions,bh350eef_crime_counts,beahiv_geo_lookups,beahiv_lookups,bh350eef_geogs,bh350eef_descriptions,bh350eef_osm_landuse_lookup,bh350eef_osm_buildings_lookup,bh350eef_oa21,bh350eef_oac,lsoa21cd_oac transform;
     class h3_retail_centres_lookup,hotspots_retail_centre_lookup,bh350eef_retail_centre_lookup deprecated;
 ```
 
@@ -458,13 +459,16 @@ SELECT spatial_id, embedding::FLOAT[60] AS embedding FROM read_parquet('…/bh35
 CREATE INDEX cells_cosine ON cells USING HNSW (embedding) WITH (metric = 'cosine');
 ```
 
-The `lsoa_oac_diversity` transform step (`--grid ons`) gives a matching measure per LSOA, as an indication
-of how homogeneous each LSOA is. `lsoa21cd_oac_diversity` has one row per LSOA with `spatial_id` (the LSOA21
-code), `diversity` and `n_oa`. `diversity` is the mean distance between the LSOA's distinct pairs of OAs
-on the same vectors, and 0 for an LSOA of one OA. An LSOA holds whole OAs (about 5 on average), so it
-differs from the cell measure in two ways:
+The `lsoa_oac` transform step (`--grid ons`) does the same per LSOA. `lsoa21cd_oac` has one row per LSOA
+with `spatial_id` (the LSOA21 code), `code`, `diversity`, `n_oa` and `embedding`. `embedding` is the mean of
+the LSOA's OA vectors (a 60-element float32 array, cast to `FLOAT[60]` after reading the parquet, as for
+`bh350eef_oac`), and `code` is that mean classified top-down, so it is the class of the LSOA's average OA:
+in a mixed LSOA it can be a class none of its OAs has. `diversity`, an indication of how homogeneous each
+LSOA is, is the mean distance between the LSOA's distinct pairs of OAs on the same vectors, and 0 for an
+LSOA of one OA. An LSOA holds whole OAs (about 5 on average), so it differs from the cell step in two ways:
 
-- Every OA is weighted equally rather than by area. Population weighting is a possible refinement.
+- Every OA is weighted equally rather than by area, in the mean and the diversity. Population weighting is
+  a possible refinement.
 - It averages over distinct pairs. Including each OA paired with itself (right for a cell's area shares)
   would only scale the result by (n−1)/n, so LSOAs with more OAs would score higher for the same spread.
 
@@ -589,7 +593,7 @@ each exposing a `STEP`. Each step writes the relations it produces out as parque
 | `beahiv_osm_landuse` | [beahiv_osm_landuse.py](src/safer_streets_tooling/transform/beahiv_osm_landuse.py) | `beahiv` | `bh350eef_osm_landuse_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_osm_buildings` | [beahiv_osm_buildings.py](src/safer_streets_tooling/transform/beahiv_osm_buildings.py) | `beahiv` | `bh350eef_osm_buildings_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — every cell an OA touches, not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
-| `lsoa_oac_diversity` | [lsoa_oac_diversity.py](src/safer_streets_tooling/transform/lsoa_oac_diversity.py) | `ons` | `lsoa21cd_oac_diversity` (`spatial_id`, `diversity`, `n_oa`) — the mean OAC distance between each LSOA's distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
+| `lsoa_oac` | [lsoa_oac.py](src/safer_streets_tooling/transform/lsoa_oac.py) | `ons` | `lsoa21cd_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — each LSOA's mean OAC vector and its class, and the mean OAC distance between its distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 
 ### Spatial units
 
