@@ -7,6 +7,85 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## Investigation: IMD can't be re-mapped to other geometries
+
+**Why**: `imd_scores_pct` holds within-country percentiles per LSOA. We wanted the raw scores instead, so a
+cell or hotspot that overlaps several LSOAs could get an overlap-weighted score. This entry records why that
+doesn't work, so the question isn't reopened. No code changed.
+
+**What**: Checked the IoD 2025 File 7 and the WIMD 2025 scores file (`data_source("imd")` / `("wimd")`).
+Re-downloading the WIMD file on 2026-12-04 gave the same bytes as the cached copy (last modified
+2025-12-09), so it hasn't been corrected since. The checks below reverse-engineer how each published score
+is built.
+
+- **Wales.** Each domain score is an exponentially transformed rank:
+  `score = −23 · ln(1 − R · (1 − e^(−100/23)))`, with R = rank ÷ 1917 and R = 1 the most deprived. All
+  eight domains therefore share one distribution (mean 21.72, sd 19.95, range 0.01–100). The overall
+  `WIMD 2025` score fits exactly (residual ~1e-13) as 0.22 income + 0.20 employment + 0.15 health +
+  0.14 education + 0.10 access to services + 0.09 housing + 0.05 community safety + 0.05 physical
+  environment. The file's guidance sheet says the scores "do not contain any more information" than the
+  ranks and that averaging them to larger geographies "is not valid".
+- **England, overall score.** Rebuilt by applying the same transform to File 7's domain ranks: 0.225 income +
+  0.225 employment + 0.135 education + 0.135 health + 0.093 crime + 0.093 barriers to housing & services +
+  0.093 living environment. The largest error is 0.0007, which is the published 3-decimal rounding.
+- **England, domain scores.** These split three ways:
+  - Income and employment are true rates (deprived people ÷ population). File 7 carries their population
+    counts (total population for income, working-age 18–66 for employment).
+  - Education, barriers to housing & services and living environment are themselves composites of
+    transformed sub-domain ranks: 0.5/0.5, 0.5/0.5 and 0.7 indoors / 0.3 outdoors. Each fits to within
+    rounding, and all three share the mean 21.69 that this construction gives.
+  - Health and crime are standardised scores (mean 0, sd ≈ 0.85). The published methodology describes
+    them as factor-analysis combinations of normalised indicators. Not verified from the data.
+
+**Design decisions**:
+- **No averaging of percentiles, ranks or published scores onto other geometries.** A transformed rank is
+  a position among LSOAs, not an amount of deprivation. The exponential transform is deliberately
+  non-linear, so averaging it changes what the index measures. A rank also has no meaning outside the set
+  of LSOAs it was ranked over.
+- **Re-ranking is valid; averaging the published scores is not.** The method is sound: combine each
+  domain's underlying quantity over the geometry, rank the geometries against each other, transform,
+  weight. It needs inputs that can be combined, and the published scores aren't. The result would rank
+  each cell against other cells, so it can't be compared with LSOA scores.
+- **Only income and employment re-map exactly.** Rate × population = a count of deprived people, and
+  counts add up across any geometry. Together these domains carry 45% of the English IMD weight (42% of the
+  Welsh). Health and crime can be averaged only as a documented approximation. The other three domains need
+  the underlying indicators.
+- **Weight overlaps by population, not area.** An area split assumes people are spread evenly across the
+  LSOA. `residential_population` could weight the split by where people live instead (dasymetric
+  weighting).
+- **Rejected: averaging the overall IMD score.** England's local-authority summaries do report a
+  population-weighted "average score". By the Welsh guidance's reasoning, which applies to both indices'
+  construction, that is a heuristic, not a measurement.
+- **How to use IMD on another geometry.** The rule is no arithmetic on ranks; taking one real LSOA's value,
+  taking a median and counting people all respect it. Four valid methods:
+  - **Largest-overlap LSOA (the default, available now).** `geo_lookups` already gives each cell the LSOA
+    with the largest intersection area as `{grid}_geogs.lsoa21cd`, so joining it to the IMD table is
+    enough. It hides mixing (a 40/30/30 split reports only the 40%) and goes by area, not people, so
+    publishing that LSOA's overlap share alongside would show when the dominant LSOA covers little of
+    the cell.
+  - **Population-weighted median percentile.** Half the cell's residents live in LSOAs at or above this
+    percentile. A median is valid for ranks. It equals the largest-overlap answer when one LSOA holds more
+    than half the cell's population, and handles mixed cells better when none does.
+  - **Share of residents in each decile** (e.g. % in the most deprived 10%). This counts people, and
+    England's local-authority summaries use the same kind of measure. It keeps the mix, which makes it the
+    better input for modelling.
+  - **Income and employment rates**, exactly, as above (England only).
+
+  The last three need each LSOA's population split across the cells. An area split assumes it is spread
+  evenly; `residential_population` could do better.
+
+**Follow-ups**:
+- Rework `imd_scores_pct` (as a planned task): stop converting to percentiles and keep `imd_rank`. Output
+  English income and employment rates with their population counts. Keep the overall scores, documented
+  as unsafe to average, and add a `country` column. Decide whether to rename the table: about 8
+  `safer-streets-eda` files and the site's tooling blog post read `imd_scores_pct`.
+- Wales: check whether StatsWales publishes WIMD 2025 indicator data (e.g. % income deprived) per LSOA.
+  Without it, Welsh income and employment stay null.
+- Optionally publish the largest-overlap LSOA's share of each cell, and/or per-cell decile shares or a
+  weighted median, as transform steps (planned separately).
+- A full re-ranked IMD per cell would need the IoD underlying-indicator files for the other five domains,
+  which means re-implementing most of the index. Not worth it unless the full composite is needed.
+
 ## OAC code and vector per LSOA (`lsoa_oac_diversity` → `lsoa_oac`, `lsoa21cd_oac`)
 
 **Why**: The LSOA table had only the diversity, so a consumer wanting an LSOA's OAC profile (to compare it
