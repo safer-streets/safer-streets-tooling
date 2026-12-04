@@ -7,6 +7,32 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC code and vector per LSOA (`lsoa_oac_diversity` → `lsoa_oac`, `lsoa21cd_oac`)
+
+**Why**: The LSOA table had only the diversity, so a consumer wanting an LSOA's OAC profile (to compare it
+with IMD, or to find similar LSOAs) had to redo the OA → LSOA averaging. `bh350eef_oac` already carries a
+`code` and an `embedding` per cell; the LSOA table now matches it.
+
+**What**: The step and its table are renamed (`lsoa_oac_diversity` → `lsoa_oac`, `lsoa21cd_oac_diversity` →
+`lsoa21cd_oac`), and the table gains `code` and `embedding`. `embedding` is the mean of the LSOA's OA
+vectors as a 60-element float32 array; `code` is that mean classified top-down against `oac_centroids`,
+with `beahiv_oac.classify`. Columns: `spatial_id, code, diversity, n_oa, embedding`.
+
+**Design decisions**:
+- **Equal weights for the mean, as for the diversity.** Area weighting would let a large rural OA dominate
+  its LSOA. `cell_vectors` with unit weights already computed this mean; it was being discarded.
+- **Renamed rather than kept as `…_diversity`.** The table now holds the LSOA's OAC, not only its
+  diversity, so the name follows `bh350eef_oac`. Consumers reading the old name need updating, and the old
+  parquet is left behind in the transform dir (and the Azure container, if synced) until deleted.
+- **The code is the average OA's class.** In a mixed LSOA the mean can land in a class none of its OAs
+  has, the same as for a cell. Stated in the docstring and README rather than worked around: a modal or
+  most-populous OA class would be a different measure, and can be computed from `oac` directly.
+- **`oac_centroids` becomes an input.** The step is skipped without it, as without the features.
+
+**Follow-ups**:
+- Delete `lsoa21cd_oac_diversity.parquet` and re-run `data transform --grid ons` to build `lsoa21cd_oac`.
+- Population weighting (mean and diversity) remains a possible refinement.
+
 ## `data extract --list`
 
 **Why**: There was no way to see the valid `--only` names short of reading `extract/__init__.py` or
