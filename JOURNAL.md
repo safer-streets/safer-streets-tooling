@@ -7,6 +7,70 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC means of the raw values, not the transformed ones (`beahiv_oac`, `lsoa_oac`)
+
+**Why**: `bh350eef_oac` and `lsoa21cd_oac` averaged their OAs' `oac_features`, which are asinh +
+range-standardised percentages, and classified the mean. asinh of a percentage is close to its log, so
+that mean is close to a geometric mean of the percentages. It drowns out a concentrated minority: one OA of
+50% students among four of 1% averaged to 2.4% students, where the area as a whole has 10.8%. The OAC
+classifies an area by its own percentages, so `code` and `embedding` should describe the area's
+percentages, not the average OA's position in the transformed space.
+
+**What**: both steps now convert each OA's features back to raw values (p = sinh(lo + f (hi − lo))), take
+the same weighted mean as before (overlap area for cells, equal for LSOAs), and transform the mean once.
+`beahiv_oac` gains `raw_ranges`, `to_raw` and `from_raw`. `cell_vectors` and `lsoa_vectors` take the ranges
+as an optional `raw` argument; without it they average X as given, which keeps their tests generic.
+`diversity` is unchanged: it still measures the spread between OA vectors in the transformed space.
+
+*Real run* (national, `--grid beahiv --grid ons`): all 188,880 published OA labels still reproduce. Cells and
+LSOAs of one OA are bit-identical. Of the 594,300 cells covering more than one OA, 18.8% change subgroup and
+9.7% supergroup. Of the 35,670 LSOAs with more than one OA, 38.9% change subgroup and 16.9% supergroup.
+`diversity` and `n_oa` are identical.
+
+**Design decisions**:
+- **Supersedes "a cell vector is the overlap-weighted mean of its OAs' vectors"** in the OAC-on-BEAHIV
+  entry. Its two reasons don't hold:
+  - "Matches how the centroids are formed": a k-means centroid is a mean in the transformed space, so it
+    locates the average OA. That isn't what OAC would make of the area's own percentages.
+  - "Needs the unpublished Preview min/max": we can get by without them (next point).
+- **Assumed ranges, 0–100% for every percentage.** The Preview never published its raw values or ranges:
+  its `Data/Clean/` (raw counts, percentages) is gitignored in jakubwyszomierski/OAC2021-2. Our fork's
+  `OAC_Input.parquet` was never updated when the E&W rows of `OAC_Input_IHS.parquet` were replaced with the
+  Preview inputs, and no version in its history matches them. For 52 variables, though, the final OAC's
+  percentages are the Preview's own. asinh(p) fits the Preview feature exactly, which recovers each
+  variable's true range. Against those exact ranges, assuming 0–100% moved 0.43% of multi-OA cells to
+  another subgroup. The assumed range partly cancels out, because the same range is used to convert back
+  and to transform again. True maxima as low as 38%, and minima above 0 (v08, v24, v32), still came out
+  close. Using 0–100% everywhere, rather than the exact range for the 52, keeps one rule and no dependency on
+  the stale raw file.
+- **v01 (residents per km²) and v42 (disability SIR) aren't percentages.** They use the final OAC's UK-wide
+  ranges from `OAC_Input.parquet`. The Preview standardised over a hybrid UK set, so UK-wide is the right
+  scope. Their final-OAC values differ from the Preview's (correlation 0.992 and 0.88), so these two are the
+  least certain.
+- **The mean moves to raw values; the diversity stays on the features.** It looks inconsistent, but one
+  rule covers both: average where quantities add up, and measure distance where OAC does. An area's
+  percentage is the mix of its OAs' percentages, while asinh of a mix isn't the mix of the asinhs, so the
+  mean is taken on raw values. Diversity mixes no percentages: it averages distances between pairs of OAs,
+  and OAC's distance is Euclidean on the transformed features (its k-means, and our classification against
+  the centroids). Raw-space distances would also let v01 (up to ~19,700 per km²) swamp the percentages. The
+  cost: `embedding` is no longer the OA vectors' centre of mass, so `diversity` is the spread among the OAs,
+  not around the `embedding`.
+  - Considered: the weighted mean distance from each OA to the area's `embedding`, Σ wᵢ |xᵢ − m|, which
+    would tie the two columns to one geometry. Not adopted: the pairwise measure was chosen against the
+    alternatives in the OAC-on-BEAHIV entry, and nothing here argues against it.
+- **Rejected: a geometric mean of the transformed features.** It moves further in the wrong direction, and
+  a single zero feature (common: the minimum standardises to 0) makes the whole mean 0.
+- **Percentages are averaged, not pooled counts.** True pooling would weight each OA by each variable's
+  own denominator (persons, households, residents aged 16+…), which needs counts the Preview didn't
+  publish. It is a much smaller effect than the transform.
+
+**Follow-ups**:
+- Fix or annotate the fork: `OAC_Input.parquet` disagrees with `OAC_Input_IHS.parquet` for E&W.
+- Exact ranges for v01, v11, v23, v36, v40–v43 might be rebuilt from the Preview's committed Nomis tables
+  (`Data/API/TYPE150/`) and SIR inputs (`Data/SIR/`) with its `Transforming_Census_data.R`, checked against
+  `OAC_assignment.csv`.
+- Population or household weights instead of area / equal weights (the care-home case in the BEAHIV entry).
+
 ## Investigation: IMD can't be re-mapped to other geometries
 
 **Why**: `imd_scores_pct` holds within-country percentiles per LSOA. We wanted the raw scores instead, so a

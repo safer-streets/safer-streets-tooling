@@ -10,9 +10,11 @@ Unlike the other BEAHIV steps, the cells are every cell an output area touches (
 crime cells of :data:`~.beahiv.BEAHIV_UNIT`: they come from the ``bh350eef`` extract, which tiles the
 whole of E&W, so the step needs neither ``beahiv_counts`` nor its UDFs.
 
-A cell's OAC input vector is the overlap-area-weighted mean of its OAs' ``oac_features``, and its ``code``
-is that vector classified the way the published labels were made: top-down nearest centroid (nearest
-supergroup, then the nearest group within it, then the nearest subgroup within that) against
+A cell's OAC input vector is the overlap-area-weighted mean of its OAs' ``oac_features``, taken of the raw
+values: each feature is converted back from asinh + range-standardisation, averaged, then transformed once
+(see :func:`cell_vectors`). Its ``code`` is that vector classified the way the published labels were made:
+top-down nearest centroid (nearest supergroup, then the nearest group within it, then the nearest subgroup
+within that) against
 ``oac_centroids``. ``diversity`` uses the vectors only — no labels or centroids — as the weighted mean
 pairwise distance between the cell's OA vectors, sum_ij w_i w_j |x_i - x_j|: 0 for a cell inside one OA.
 
@@ -26,6 +28,8 @@ vector arithmetic over 60 variables, which is plainer in numpy than as generated
 present, the step first checks that classifying the OA features reproduces every published OA label
 (the rule is exact with the right inputs, so any difference means the inputs are wrong).
 """
+
+from collections.abc import Iterable
 
 import duckdb
 import numpy as np
@@ -95,11 +99,51 @@ def classify(X: np.ndarray, centroids: pd.DataFrame) -> np.ndarray:
     return sub
 
 
-def cell_vectors(cell: np.ndarray, oa: np.ndarray, area: np.ndarray, X: np.ndarray) -> tuple[np.ndarray, ...]:
+# The Preview published neither the raw inputs nor each variable's range, so these stand in for them.
+# 0–100% for every percentage: on the 52 variables whose true range can be recovered (the final OAC's
+# percentages are unchanged for them), it moves 0.4% of mixed cells to another subgroup. v01 and v42 aren't
+# percentages; theirs are the final OAC's UK-wide ranges (its OAC_Input.parquet), the nearest published.
+_PERCENT_RANGE = (0.0, float(np.arcsinh(100.0)))
+_OTHER_RANGES = {
+    "v01": (0.0, float(np.arcsinh(19677.154980338408))),  # usual residents per km²
+    "v42": (float(np.arcsinh(-0.2995284993162664)), float(np.arcsinh(3.8569951907551165))),  # disability SIR
+}
+
+Range = tuple[np.ndarray, np.ndarray]
+
+
+def raw_ranges(variables: Iterable[str]) -> Range:
+    """Each OAC variable's ``(lo, hi)``: asinh of its raw minimum and maximum, as range-standardised."""
+    lo, hi = zip(*(_OTHER_RANGES.get(v, _PERCENT_RANGE) for v in variables), strict=True)
+    return np.array(lo), np.array(hi)
+
+
+def to_raw(F: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """Invert the OAC transform f = (asinh(p) - lo) / (hi - lo): the raw value p of each input f."""
+    return np.sinh(lo + F * (hi - lo))
+
+
+def from_raw(P: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """The OAC transform: asinh, then range-standardise with ``lo`` / ``hi``."""
+    return (np.arcsinh(P) - lo) / (hi - lo)
+
+
+def cell_vectors(
+    cell: np.ndarray, oa: np.ndarray, area: np.ndarray, X: np.ndarray, raw: Range | None = None
+) -> tuple[np.ndarray, ...]:
     """Each cell's weighted mean OA vector, diversity and OA count.
 
     ``cell`` / ``oa`` / ``area`` are the (cell, OA) pairs, ``oa`` indexing rows of X, and must be sorted by
     cell. Returns ``(cells, mean, diversity, n_oa)`` with one entry per distinct cell, in sorted order.
+
+    Given ``raw`` (the variables' ranges, from :func:`raw_ranges`), the mean is taken of the raw values and
+    transformed once, as OAC would transform the cell's own percentages. Averaging the transformed vectors
+    instead is close to a geometric mean, since asinh of a percentage is close to its log: it drowns out a
+    concentrated minority (one OA of 50% students among four of 1% averages to 2.4%, not 10.8%). The
+    diversity is always on X. The rule is to average where quantities add up (percentages mix linearly,
+    their asinh doesn't) and measure distance where OAC does (Euclidean on the features, as its k-means
+    and :func:`classify`). So the mean is no longer X's centre of mass, and the diversity is the spread among
+    the OAs, not around the mean.
 
     The weights are each pair's share of its cell's total overlap. The means are one sparse product of the
     (cell x OA) weight matrix with X, which never materialises a dense (pairs x variables) array (~1.2 GB
@@ -112,7 +156,8 @@ def cell_vectors(cell: np.ndarray, oa: np.ndarray, area: np.ndarray, X: np.ndarr
     cells, c, n_oa = np.unique(cell, return_inverse=True, return_counts=True)
     w = area / np.bincount(c, weights=area)[c]
 
-    mean = sparse.csr_array((w, (c, oa)), shape=(len(cells), len(X))) @ X
+    W = sparse.csr_array((w, (c, oa)), shape=(len(cells), len(X)))
+    mean = W @ X if raw is None else from_raw(W @ to_raw(X, *raw), *raw)
 
     diversity = np.zeros(len(cells))
     for k in range(1, n_oa.max()):
@@ -153,7 +198,11 @@ def build_oac(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
     if (oa < 0).any():
         raise ValueError(f"{OAC}: {(oa < 0).sum():,} overlaps are with OAs that have no OAC features")
     cells, mean, diversity, n_oa = cell_vectors(
-        pairs.spatial_id.to_numpy(), oa, pairs.overlap_area.to_numpy(), features.to_numpy()
+        pairs.spatial_id.to_numpy(),
+        oa,
+        pairs.overlap_area.to_numpy(),
+        features.to_numpy(),
+        raw_ranges(centroids.columns),
     )
     result = pa.table(
         {
@@ -192,7 +241,8 @@ STEP = TransformStep(
     outputs=outputs,
     grid=Grid.BEAHIV,
     description="OAC on every BEAHIV cell an OA touches: the cell x OA overlaps, and each cell's OAC subgroup "
-    "(area-weighted mean of its OAs' features, classified top-down), diversity, OA count and that mean vector "
+    "(area-weighted mean of its OAs' raw inputs, re-transformed and classified top-down), diversity, OA count and "
+    "that vector "
     "as an embedding array (cast to FLOAT[60] after reading the parquet).",
     extract_inputs=(*INPUTS, "oac"),
 )

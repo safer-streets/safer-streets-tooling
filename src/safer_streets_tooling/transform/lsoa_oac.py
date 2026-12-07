@@ -4,7 +4,8 @@ One row per LSOA: ``spatial_id`` (the LSOA21 code), ``code``, ``diversity``, ``n
 OAs) and ``embedding``.
 
 ``embedding`` is the mean of the LSOA's OAs' ``oac_features`` vectors, as a 60-element float32 array like
-:mod:`.beahiv_oac`'s, and ``code`` is that mean classified the same way: top-down nearest centroid against
+:mod:`.beahiv_oac`'s and averaged the same way (of the raw values, then transformed once), and ``code`` is
+that mean classified the same way too: top-down nearest centroid against
 ``oac_centroids``. It is the class of the LSOA's *average* OA, so in a mixed LSOA it can be a class that
 none of its OAs has. Parquet has no fixed-size list type, so the cached parquet reads ``embedding`` back
 as ``FLOAT[]``: cast it (``embedding::FLOAT[60]``) where a fixed-size array is needed, e.g. for an HNSW index.
@@ -35,7 +36,7 @@ import pyarrow as pa
 
 from safer_streets_tooling.transform import ons_hierarchy
 from safer_streets_tooling.transform.base import Grid, TransformStep, create_clause, table_exists
-from safer_streets_tooling.transform.beahiv_oac import cell_vectors, classify
+from safer_streets_tooling.transform.beahiv_oac import Range, cell_vectors, classify, raw_ranges
 
 TABLE = "lsoa21cd_oac"
 INPUTS = ("oac_features", "oac_centroids", *ons_hierarchy.required_tables())
@@ -46,14 +47,15 @@ def _available(con: duckdb.DuckDBPyConnection) -> bool:
 
 
 def lsoa_vectors(
-    lsoa: np.ndarray, oa: np.ndarray, X: np.ndarray
+    lsoa: np.ndarray, oa: np.ndarray, X: np.ndarray, raw: Range | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Each LSOA's mean OA vector, OAC diversity (the mean distance between its distinct pairs of OAs) and OA count.
 
     ``lsoa`` / ``oa`` are the (LSOA, OA) pairs, ``oa`` indexing rows of X, sorted by LSOA. Returns
-    ``(lsoas, mean, diversity, n_oa)`` with one entry per distinct LSOA, in sorted order.
+    ``(lsoas, mean, diversity, n_oa)`` with one entry per distinct LSOA, in sorted order. Given ``raw``, the
+    mean is of the raw values, as in :func:`.beahiv_oac.cell_vectors`.
     """
-    lsoas, mean, over_all_pairs, n_oa = cell_vectors(lsoa, oa, np.ones(len(lsoa)), X)
+    lsoas, mean, over_all_pairs, n_oa = cell_vectors(lsoa, oa, np.ones(len(lsoa)), X, raw)
     # cell_vectors averages over all n² ordered pairs, the n zero self-pairs included; rescale to the
     # n(n-1) distinct ones. A lone OA has none, and is 0.
     diversity = np.divide(over_all_pairs * n_oa, n_oa - 1, out=np.zeros_like(over_all_pairs), where=n_oa > 1)
@@ -79,7 +81,9 @@ def build(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
     if (oa < 0).any():
         raise ValueError(f"{TABLE}: {(oa < 0).sum():,} OAs have no OAC features")
 
-    lsoas, mean, diversity, n_oa = lsoa_vectors(pairs.lsoa21cd.to_numpy(), oa, features.to_numpy())
+    lsoas, mean, diversity, n_oa = lsoa_vectors(
+        pairs.lsoa21cd.to_numpy(), oa, features.to_numpy(), raw_ranges(centroids.columns)
+    )
     result = pa.table(
         {
             "spatial_id": pa.array(lsoas, type=pa.string()),
@@ -107,7 +111,8 @@ STEP = TransformStep(
     build=build,
     outputs=outputs,
     grid=Grid.ONS,
-    description="OAC per LSOA: the OAC subgroup of its mean OA vector (equal weights, classified top-down), the "
+    description="OAC per LSOA: the OAC subgroup of its mean OA vector (equal weights, averaged as raw inputs and "
+    "re-transformed, classified top-down), the "
     "mean distance between its distinct pairs of OAs' vectors (0 for one OA), its OA count, and the mean vector "
     "as an embedding array (cast to FLOAT[60] after reading the parquet).",
     extract_inputs=INPUTS,

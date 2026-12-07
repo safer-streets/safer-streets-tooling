@@ -77,6 +77,34 @@ def test_cell_vectors_hand_worked():
     np.testing.assert_allclose(diversity, [1.875, 0.0])
 
 
+def test_raw_ranges():
+    lo, hi = beahiv_oac.raw_ranges(["v02", "v01", "v42"])
+    # a percentage runs 0–100%; density (v01) and the disability SIR (v42) have ranges of their own
+    np.testing.assert_allclose(np.sinh([lo[0], hi[0]]), [0.0, 100.0])
+    np.testing.assert_allclose(np.sinh([lo[1], hi[1]]), [0.0, 19677.154980338408])
+    np.testing.assert_allclose(np.sinh([lo[2], hi[2]]), [-0.2995284993162664, 3.8569951907551165])
+
+
+def test_to_raw_inverts_from_raw():
+    lo, hi = beahiv_oac.raw_ranges(["v02", "v42"])
+    F = np.array([[0.0, 0.0], [0.5, 0.3], [1.0, 1.0]])
+    np.testing.assert_allclose(beahiv_oac.from_raw(beahiv_oac.to_raw(F, lo, hi), lo, hi), F, atol=1e-12)
+    np.testing.assert_allclose(beahiv_oac.to_raw(np.array([[0.0, 1.0]]), lo[[0, 0]], hi[[0, 0]]), [[0.0, 100.0]])
+
+
+def test_cell_vectors_averages_raw_values():
+    # one OA of 50% students and four of 1%, equal shares: the cell is 10.8% students, not the 2.4% that
+    # averaging the asinh-transformed values gives
+    raw = beahiv_oac.raw_ranges(["v02"])
+    X = beahiv_oac.from_raw(np.array([[50.0], [1.0]]), *raw)
+    pairs = (np.zeros(5, dtype=int), np.array([0, 1, 1, 1, 1]), np.ones(5))
+    _, mean, diversity, _ = beahiv_oac.cell_vectors(*pairs, X, raw)
+    np.testing.assert_allclose(beahiv_oac.to_raw(mean, *raw), [[10.8]])
+    _, transformed_mean, transformed_diversity, _ = beahiv_oac.cell_vectors(*pairs, X)
+    np.testing.assert_allclose(beahiv_oac.to_raw(transformed_mean, *raw), [[2.44]], atol=0.01)
+    np.testing.assert_allclose(diversity, transformed_diversity)  # the diversity stays on the features
+
+
 def test_cell_vectors_matches_brute_force_across_chunks(monkeypatch):
     monkeypatch.setattr(beahiv_oac, "_PAIR_CHUNK", 3)  # force several chunks per offset
     rng = np.random.default_rng(0)
@@ -162,18 +190,22 @@ def test_oac_per_cell(built):
     assert (cells.loc[sole[sole == "E00000002"].index, "code"] == "2a1").all()
     for oa in ("E00000001", "E00000002"):
         for embedding in cells.loc[sole[sole == oa].index, "embedding"]:
-            np.testing.assert_allclose(embedding, FEATURES[oa])  # a cell inside one OA is that OA's vector
+            # a cell inside one OA is that OA's vector
+            np.testing.assert_allclose(embedding, FEATURES[oa], rtol=1e-6, atol=1e-6)  # float32
 
-    # a cell straddling both OAs: diversity is w1 w2 |x1 - x2| over both orders, and the mean decides the code
+    # a cell straddling both OAs: diversity is w1 w2 |x1 - x2| over both orders, and the mean of the raw
+    # values, transformed back, decides the code
     shared = cells[cells.n_oa == 2]
     assert len(shared) > 0
+    raw = beahiv_oac.raw_ranges(CENTROIDS.columns)
     x1, x2 = np.array(FEATURES["E00000001"]), np.array(FEATURES["E00000002"])
     for cell, row in shared.iterrows():
         a = pairs[pairs.spatial_id == cell].set_index("oa21cd").overlap_area
         w1, w2 = a["E00000001"] / a.sum(), a["E00000002"] / a.sum()
         assert row.diversity == pytest.approx(2 * w1 * w2 * np.linalg.norm(x1 - x2))
-        assert row.code == beahiv_oac.classify((w1 * x1 + w2 * x2)[None], CENTROIDS)[0]
-        np.testing.assert_allclose(row.embedding, w1 * x1 + w2 * x2, rtol=1e-6)  # float32
+        mean = beahiv_oac.from_raw(w1 * beahiv_oac.to_raw(x1, *raw) + w2 * beahiv_oac.to_raw(x2, *raw), *raw)
+        assert row.code == beahiv_oac.classify(mean[None], CENTROIDS)[0]
+        np.testing.assert_allclose(row.embedding, mean, rtol=1e-6)  # float32
 
 
 def test_embedding_is_a_fixed_size_float_array():
