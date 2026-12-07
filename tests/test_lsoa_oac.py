@@ -13,7 +13,7 @@ import pytest
 import shapely
 from safer_streets_core.database import duckdb_connector, index_geometry_tables
 
-from safer_streets_tooling.transform import BY_NAME, STEPS, lsoa_oac, ons_hierarchy
+from safer_streets_tooling.transform import BY_NAME, STEPS, beahiv_oac, lsoa_oac, ons_hierarchy
 from safer_streets_tooling.transform.base import Grid
 
 ORIGIN = (400_000, 300_000)  # somewhere in England, in BNG metres
@@ -107,6 +107,12 @@ def _connect(features: dict[str, list[float]] = FEATURES, centroids: bool = True
     return con
 
 
+def _raw_mean(*oas: str) -> np.ndarray:
+    """The equal-weighted mean of ``oas``' features, taken of their raw values and transformed back."""
+    raw = beahiv_oac.raw_ranges(CENTROIDS.columns)
+    return beahiv_oac.from_raw(np.mean([beahiv_oac.to_raw(np.array(FEATURES[oa]), *raw) for oa in oas], axis=0), *raw)
+
+
 def test_oac_per_lsoa():
     con = _connect()
     lsoa_oac.build(con, True)
@@ -116,9 +122,12 @@ def test_oac_per_lsoa():
     assert list(result.index) == ["E01000001", "E01000002"]
     assert list(result.n_oa) == [3, 1]
     np.testing.assert_allclose(result.diversity, [20 / 3, 0.0])
-    # the mean of the three OAs, and the lone OA's own vector; each classified from that vector
-    np.testing.assert_allclose(np.stack(result.embedding), [[3.0, 4.0], [9.0, 9.0]])
-    assert list(result.code) == ["1a1", "2a1"]
+    # the mean of the three OAs' raw values, and the lone OA's own vector; each classified from that vector
+    expected = np.stack([_raw_mean("E00000001", "E00000002", "E00000003"), FEATURES["E00000004"]])
+    np.testing.assert_allclose(np.stack(result.embedding), expected, rtol=1e-6)  # float32
+    # averaged as raw values, the first LSOA leans to its OA with the highest values, (6, 8), and so is
+    # nearer supergroup 2; the mean of the transformed vectors, (3, 4), would have been 1a1
+    assert list(result.code) == ["2a1", "2a1"]
 
 
 def test_embedding_is_a_fixed_size_float_array():
@@ -149,7 +158,8 @@ def test_oas_without_an_lsoa_are_left_out():
     result = con.execute(f"SELECT * FROM {lsoa_oac.TABLE}").df().set_index("spatial_id")
     assert list(result.n_oa) == [2, 1]
     np.testing.assert_allclose(result.diversity, [5.0, 0.0])
-    np.testing.assert_allclose(np.stack(result.embedding), [[1.5, 2.0], [9.0, 9.0]])
+    expected = np.stack([_raw_mean("E00000001", "E00000002"), FEATURES["E00000004"]])
+    np.testing.assert_allclose(np.stack(result.embedding), expected, rtol=1e-6)  # float32
 
 
 def test_fails_when_an_oa_has_no_features():

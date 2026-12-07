@@ -441,7 +441,22 @@ touches (~1.44m cells from the `bh350eef` extract, not just the crime cells the 
   `oac_classification`; the group and supergroup are prefixes), `diversity`, `n_oa` and `embedding`, the
   cell's vector as a 60-element float32 array.
 
-A cell's vector is the overlap-area-weighted mean of its OAs' features, classified **top-down** against
+A cell's vector is the overlap-area-weighted mean of its OAs' features, taken of the **raw values**: each
+feature is converted back from asinh + range-standardisation, averaged, and transformed once. Averaging the
+transformed features would act like a geometric mean (asinh of a percentage is close to its log) and drown
+out a concentrated minority: one OA of 50% students among four of 1% would average to 2.4% instead of 10.8%.
+The Preview OAC published neither the raw values nor each variable's range, so 0–100% is assumed for every
+percentage (on the 52 variables whose true range can be recovered, that moves 0.4% of cells covering more
+than one OA to another subgroup). Density (v01) and the disability SIR (v42) use the final OAC's UK-wide ranges.
+
+The rule throughout is to **average in the space where things add up and measure distance in the space OAC
+measures it in**. A cell's percentage is the mix of its OAs' percentages, but asinh of a mix isn't the mix of
+the asinhs, so the mean is taken on raw values. A distance (to a centroid, or between two OAs for
+`diversity`) is Euclidean on the transformed features, as in the k-means that built the classes. That's why
+`diversity` is unchanged by the raw-value mean. One consequence is that `embedding` is no longer the centre
+of mass of the OA vectors, so `diversity` is the spread among the cell's OAs, not the spread around its
+`embedding`.
+The vector is classified **top-down** against
 `oac_centroids`: the nearest supergroup, then the nearest group within it, then the nearest subgroup
 within that. This is how the published labels were made, and on the OA features it reproduces every
 published E&W label; the step checks that against `oac` when that table is present and fails if any label
@@ -461,8 +476,9 @@ CREATE INDEX cells_cosine ON cells USING HNSW (embedding) WITH (metric = 'cosine
 
 The `lsoa_oac` transform step (`--grid ons`) does the same per LSOA. `lsoa21cd_oac` has one row per LSOA
 with `spatial_id` (the LSOA21 code), `code`, `diversity`, `n_oa` and `embedding`. `embedding` is the mean of
-the LSOA's OA vectors (a 60-element float32 array, cast to `FLOAT[60]` after reading the parquet, as for
-`bh350eef_oac`), and `code` is that mean classified top-down, so it is the class of the LSOA's average OA:
+the LSOA's OA vectors, taken of the raw values as for cells (a 60-element float32 array, cast to `FLOAT[60]`
+after reading the parquet, as for `bh350eef_oac`), and `code` is that mean classified top-down, so it is the
+class of the LSOA's average OA:
 in a mixed LSOA it can be a class none of its OAs has. `diversity`, an indication of how homogeneous each
 LSOA is, is the mean distance between the LSOA's distinct pairs of OAs on the same vectors, and 0 for an
 LSOA of one OA. An LSOA holds whole OAs (about 5 on average), so it differs from the cell step in two ways:
