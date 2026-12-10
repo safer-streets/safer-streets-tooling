@@ -7,6 +7,41 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC per LSOA weighted by population (`lsoa21cd_oac`)
+
+**Why**: `lsoa_oac` weighted every OA in an LSOA equally, which the step's docstring flagged as a stand-in
+until population weighting was added. OAs are drawn to similar sizes, but not identical ones: an LSOA's
+largest OA can hold several times the residents of its smallest. The LSOA's character is that of its
+residents, so each OA should count by the people in it.
+
+**What**: `lsoa21cd_oac`'s mean (and so its code and embedding) and its diversity are now weighted by each
+OA's usual residents from `residential_population` (`household_population + communal_population`).
+`residential_population` joins the step's `extract_inputs`. If the OAC inputs are present but the
+population extract isn't, the step raises, and it raises if any OA has no population. `n_oa` is unchanged.
+On the 2026-12 extract every OA with OAC features has a population, and the smallest OA has 98 residents.
+
+**Design decisions**:
+- **Population, not residential building counts (unlike `bh350eef_oac`).** A cell holds parts of OAs, so
+  it needs a proxy for how many of an OA's residents live in the part it covers; the building count is
+  that proxy. An OA lies wholly inside its LSOA, so its census count is the exact number, with no proxy
+  needed.
+- **Communal residents count (care homes, student halls, prisons), for now.** They are usual residents, the
+  population the OAC itself is built over. They are 1.7% of residents nationally but dominate a few OAs,
+  so the choice matters only there. Revisit if communal-heavy LSOAs look wrong.
+- **Diversity stays a mean over distinct pairs, now population-weighted:** Σᵢ≠ⱼ wᵢwⱼdᵢⱼ / Σᵢ≠ⱼ wᵢwⱼ, where
+  the denominator is 1 − Σwᵢ². With equal weights this is exactly the previous n(n−1) formula, so the
+  measure's meaning doesn't change. It reuses `cell_vectors`' weighted sum (which includes the zero
+  self-pairs) and rescales it. Rejected: the BEAHIV form, which keeps the self-pairs. It suits a cell,
+  where a sliver of a second OA should barely register, but for whole OAs of similar size it scales the
+  result by roughly (n−1)/n, so LSOAs with more OAs score higher for the same spread.
+- **Fail without the population extract**, as `beahiv_oac` does without `buildings`. Falling back to equal
+  weights would make the same table mean different things depending on what had been extracted. This
+  makes `residential_population` (optional, needs `NOMIS_API_KEY`) effectively required for a `--grid ons`
+  run wherever the OAC inputs exist.
+
+**Follow-ups**:
+- Household-only weights, if communal establishments turn out to skew LSOAs that contain them.
+
 ## Investigation: IMD can't be re-mapped to other geometries
 
 **Why**: `imd_scores_pct` holds within-country percentiles per LSOA. We wanted the raw scores instead, so a
