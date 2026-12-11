@@ -291,6 +291,7 @@ flowchart LR
     osm_buildings --> bh350eef_osm_buildings_lookup
     bh350eef --> bh350eef_oa21
     output_areas_2021 --> bh350eef_oa21
+    buildings --> bh350eef_oa21
     bh350eef_oa21 --> bh350eef_oac
     oac_features --> bh350eef_oac
     oac_centroids --> bh350eef_oac
@@ -302,6 +303,7 @@ flowchart LR
     msoa_2021 --> lsoa21cd_oac
     lsoa_2021 --> lsoa21cd_oac
     output_areas_2021 --> lsoa21cd_oac
+    residential_population --> lsoa21cd_oac
 
     %% colour by phase, tuned for dark backgrounds (white text on saturated fills, light strokes)
     classDef extract fill:#1f6feb,stroke:#79c0ff,stroke-width:1px,color:#ffffff;
@@ -435,20 +437,27 @@ the clustering and reproduce only 70–81% of the published subgroups, depending
 The `beahiv_oac` transform step puts the classification on the BEAHIV grid, for every cell an output area
 touches (~1.44m cells from the `bh350eef` extract, not just the crime cells the other BEAHIV steps use):
 
-- `bh350eef_oa21` — one row per (cell, OA): `spatial_id`, `oa21cd` and `overlap_area`, the m² of the OA
-  inside the cell.
-- `bh350eef_oac` — one row per cell: `spatial_id`, its OAC subgroup `code` (decode it with
-  `oac_classification`; the group and supergroup are prefixes), `diversity`, `n_oa` and `embedding`, the
-  cell's vector as a 60-element float32 array.
+- `bh350eef_oa21` — one row per (cell, OA): `spatial_id`, `oa21cd`, `overlap_area`, the m² of the OA
+  inside the cell, and `residential_buildings`, the number of Verisk `buildings` classed Residential or
+  Mixed Use whose footprint centroid lies in both the cell and the OA.
+- `bh350eef_oac` — one row per cell with a home in it (~549k): `spatial_id`, its OAC subgroup `code`
+  (decode it with `oac_classification`; the group and supergroup are prefixes), `diversity`, `n_oa` (the
+  number of OAs with homes in the cell) and `embedding`, the cell's vector as a 60-element float32 array.
 
-A cell's vector is the overlap-area-weighted mean of its OAs' features, classified **top-down** against
+A cell's vector is the weighted mean of its OAs' features, classified **top-down** against
 `oac_centroids`: the nearest supergroup, then the nearest group within it, then the nearest subgroup
 within that. This is how the published labels were made, and on the OA features it reproduces every
 published E&W label; the step checks that against `oac` when that table is present and fails if any label
 differs. `diversity` uses the vectors only, not labels: the weighted mean pairwise distance between the
-cell's OA vectors (0 for a cell inside one OA). Area weights treat an OA's population as spread evenly
-over it, so a cell overlapping only the empty part of an OA (e.g. a care home's grounds) can still score
-high.
+cell's OA vectors (0 for a cell inside one OA).
+
+The weights are the `residential_buildings` counts, so an OA counts by the homes it has in the cell, not
+by its land. Area weights would treat an OA's population as spread evenly over it, so a cell overlapping
+only the empty part of an OA (e.g. a care home's grounds) would take on its full character. The OAC
+describes residents, so an OA with no homes in the cell takes no part in it, and a cell with no homes at
+all (~62% of them) has no OAC: no row in `bh350eef_oac`, though its overlaps stay in `bh350eef_oa21`. The
+counts need the `buildings` extract (Verisk, a licensed manual download): with the OAC inputs present but
+no `buildings`, the step fails.
 
 `embedding` is there for similarity search, e.g. with DuckDB's `vss` HNSW index. Parquet has no fixed-size
 array type, so the column reads back from the parquet as `FLOAT[]`; cast it before building an index:
@@ -461,16 +470,21 @@ CREATE INDEX cells_cosine ON cells USING HNSW (embedding) WITH (metric = 'cosine
 
 The `lsoa_oac` transform step (`--grid ons`) does the same per LSOA. `lsoa21cd_oac` has one row per LSOA
 with `spatial_id` (the LSOA21 code), `code`, `diversity`, `n_oa` and `embedding`. `embedding` is the mean of
-the LSOA's OA vectors (a 60-element float32 array, cast to `FLOAT[60]` after reading the parquet, as for
-`bh350eef_oac`), and `code` is that mean classified top-down, so it is the class of the LSOA's average OA:
+the LSOA's OA vectors, weighted by each OA's usual residents in `residential_population` (household and
+communal alike, so care homes and student halls count). Like `bh350eef_oac`'s it is a 60-element float32
+array, cast to `FLOAT[60]` after reading the parquet. `code` is that mean classified top-down, so it is the class of the LSOA's average OA:
 in a mixed LSOA it can be a class none of its OAs has. `diversity`, an indication of how homogeneous each
-LSOA is, is the mean distance between the LSOA's distinct pairs of OAs on the same vectors, and 0 for an
-LSOA of one OA. An LSOA holds whole OAs (about 5 on average), so it differs from the cell step in two ways:
+LSOA is, is the population-weighted mean distance between the LSOA's distinct pairs of OAs on the same
+vectors, and 0 for an LSOA of one OA. An LSOA holds whole OAs (about 5 on average), so it differs from the
+cell step in two ways:
 
-- Every OA is weighted equally rather than by area, in the mean and the diversity. Population weighting is
-  a possible refinement.
-- It averages over distinct pairs. Including each OA paired with itself (right for a cell's area shares)
-  would only scale the result by (n−1)/n, so LSOAs with more OAs would score higher for the same spread.
+- OAs are weighted by population rather than residential buildings, in the mean and the diversity. An OA
+  lies wholly inside its LSOA, so its census population is exactly the people it contributes; no proxy is
+  needed. The step fails if the OAC inputs are present but `residential_population` (which needs
+  `NOMIS_API_KEY`) isn't.
+- It averages over distinct pairs, dividing the weighted pair sum by 1 − Σwᵢ². Including each OA paired
+  with itself (right for a cell's partial OAs) would scale the result by roughly (n−1)/n, so LSOAs with
+  more OAs would score higher for the same spread.
 
 OA → LSOA comes from the boundary layers (each OA's inner point in the LSOA layer), so the few coastal OAs
 whose point misses every LSOA are left out of `n_oa`.
@@ -592,8 +606,8 @@ each exposing a `STEP`. Each step writes the relations it produces out as parque
 | `beahiv_descriptions` | [beahiv_descriptions.py](src/safer_streets_tooling/transform/beahiv_descriptions.py) | `beahiv` | `bh350eef_descriptions` (`short_location`, `description` + the named components, including `retail_centre`) | `beahiv_lookups`, `beahiv_geogs` |
 | `beahiv_osm_landuse` | [beahiv_osm_landuse.py](src/safer_streets_tooling/transform/beahiv_osm_landuse.py) | `beahiv` | `bh350eef_osm_landuse_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_osm_buildings` | [beahiv_osm_buildings.py](src/safer_streets_tooling/transform/beahiv_osm_buildings.py) | `beahiv` | `bh350eef_osm_buildings_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
-| `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — every cell an OA touches, not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
-| `lsoa_oac` | [lsoa_oac.py](src/safer_streets_tooling/transform/lsoa_oac.py) | `ons` | `lsoa21cd_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — each LSOA's mean OAC vector and its class, and the mean OAC distance between its distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
+| `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`, `residential_buildings`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — every cell an OA touches (the OAC only where it has homes), not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
+| `lsoa_oac` | [lsoa_oac.py](src/safer_streets_tooling/transform/lsoa_oac.py) | `ons` | `lsoa21cd_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — each LSOA's population-weighted mean OAC vector and its class, and the population-weighted mean OAC distance between its distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 
 ### Spatial units
 

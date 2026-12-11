@@ -7,6 +7,97 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC per LSOA weighted by population (`lsoa21cd_oac`)
+
+**Why**: `lsoa_oac` weighted every OA in an LSOA equally, which the step's docstring flagged as a stand-in
+until population weighting was added. OAs are drawn to similar sizes, but not identical ones: an LSOA's
+largest OA can hold several times the residents of its smallest. The LSOA's character is that of its
+residents, so each OA should count by the people in it.
+
+**What**: `lsoa21cd_oac`'s mean (and so its code and embedding) and its diversity are now weighted by each
+OA's usual residents from `residential_population` (`household_population + communal_population`).
+`residential_population` joins the step's `extract_inputs`. If the OAC inputs are present but the
+population extract isn't, the step raises, and it raises if any OA has no population. `n_oa` is unchanged.
+On the 2026-12 extract every OA with OAC features has a population, and the smallest OA has 98 residents.
+
+**Design decisions**:
+- **Population, not residential building counts (unlike `bh350eef_oac`).** A cell holds parts of OAs, so
+  it needs a proxy for how many of an OA's residents live in the part it covers; the building count is
+  that proxy. An OA lies wholly inside its LSOA, so its census count is the exact number, with no proxy
+  needed.
+- **Communal residents count (care homes, student halls, prisons), for now.** They are usual residents, the
+  population the OAC itself is built over. They are 1.7% of residents nationally but dominate a few OAs,
+  so the choice matters only there. Revisit if communal-heavy LSOAs look wrong.
+- **Diversity stays a mean over distinct pairs, now population-weighted:** Σᵢ≠ⱼ wᵢwⱼdᵢⱼ / Σᵢ≠ⱼ wᵢwⱼ, where
+  the denominator is 1 − Σwᵢ². With equal weights this is exactly the previous n(n−1) formula, so the
+  measure's meaning doesn't change. It reuses `cell_vectors`' weighted sum (which includes the zero
+  self-pairs) and rescales it. Rejected: the BEAHIV form, which keeps the self-pairs. It suits a cell,
+  where a sliver of a second OA should barely register, but for whole OAs of similar size it scales the
+  result by roughly (n−1)/n, so LSOAs with more OAs score higher for the same spread.
+- **Fail without the population extract**, as `beahiv_oac` does without `buildings`. Falling back to equal
+  weights would make the same table mean different things depending on what had been extracted. This
+  makes `residential_population` (optional, needs `NOMIS_API_KEY`) effectively required for a `--grid ons`
+  run wherever the OAC inputs exist.
+
+**Follow-ups**:
+- Household-only weights, if communal establishments turn out to skew LSOAs that contain them.
+
+## OAC on the BEAHIV grid weighted by residential buildings, not area (`bh350eef_oa21.residential_buildings`)
+
+**Why**: `beahiv_oac` averaged a cell's OA vectors by the area of each OA inside the cell. That treats an
+OA's residents as spread evenly over its land, so a cell covering only an OA's empty fringe (a park, a
+care home's grounds, farmland around a village) took on that OA's full character. Where the homes are is a
+better guide to whose characteristics a cell holds.
+
+**What**: `bh350eef_oa21` gains `residential_buildings`: the number of Verisk `buildings` with
+`map_simple_use` Residential or Mixed Use whose footprint centroid lies in both the cell and the OA.
+`bh350eef_oac`'s mean, code and diversity now use those counts as the weights, read only from the pairs
+with homes. An OA with no homes in the cell drops out (and out of `n_oa`), and a cell with no homes has no
+`bh350eef_oac` row. `buildings` joins the step's `extract_inputs`, so a refreshed Verisk extract rebuilds
+it. If the OAC inputs are present but `buildings` isn't, the step raises.
+
+Measured against the 2026-12-07 build: of 1,438,807 cells, 890,082 (62%) contain no residential building,
+so `bh350eef_oac` shrinks to ~549k cells. 1.00m of the 2.54m (cell, OA) pairs contain at least one home.
+
+**Design decisions**:
+- **Count by centroid, from columns the extract already has.** `buildings` tags each footprint's centroid
+  with `oa21cd` and `bh350eef_id`, so "in both the hex and the OA" is a `GROUP BY` with no spatial join.
+  It also assigns each building to exactly one pair, so the counts partition the buildings, just as the
+  areas partition each OA. 21 building pairs nationally (764 buildings) fall in a (cell, OA) pair with no
+  overlap area, where a centroid sits on a boundary the polygons disagree about. They're dropped rather
+  than forcing an overlap row with zero area.
+- **Mixed Use counts as one building.** It is typically a flat over a shop: still homes. Rejected: the 0.5
+  that `building_counts` / `population_counts` give it. That split is about floor area, and this is a
+  count. Rejected: leaving it out, which would lose the homes above town-centre shops.
+- **A cell with no homes has no OAC.** The OAC describes residents, and such a cell has none, so any
+  vector it carried would be borrowed from homes elsewhere in the OA. Dropping the row, rather than
+  keeping one with a null code and vector, keeps `bh350eef_oac` to cells that have a classification; a
+  consumer left-joins it onto the grid and reads a missing match as "no residents". This includes the
+  ~599k cells inside a single OA, which previously took that OA's vector whole. Rejected: falling back to
+  area weights for these cells (the first draft of this change). It filled the grid, but it gave fields
+  and industrial estates the character of the nearest housing, and the output couldn't tell those cells
+  from the building-weighted ones. Rejected: blending the count with a little area (count + ε·area),
+  which adds a tuning knob and the same problem in a milder form.
+- **`n_oa` counts the OAs with homes in the cell**, not every OA that touches it. It then matches the OAs
+  the vector and diversity are built from, so `n_oa = 1` still means `diversity = 0`. The full set of
+  overlapping OAs is still in `bh350eef_oa21`.
+- **Building count, not a population or dwelling estimate.** A building is a crude proxy: a block of flats
+  counts the same as a detached house. Verisk's floor counts or `residential_population` could weight by
+  people instead, at the cost of more assumptions. The building count is what was asked for, and it is
+  easy to explain.
+- **Fail without `buildings`.** Without it every cell would have no homes and so no OAC; falling back to
+  area weights instead would make the same table mean different things depending on what had been
+  extracted. A failure makes a missing licensed download visible. This makes `buildings` (still an optional extract) effectively required for
+  a BEAHIV transform run wherever the OAC inputs exist.
+- **The filter lives in the SQL that reads the pairs** (`WHERE residential_buildings > 0`). `cell_vectors`
+  just takes a weight per pair (its `area` argument is renamed `weight`), so the numpy code stays
+  independent of which weighting is chosen. Filtering the pairs drops both the empty OAs and the empty
+  cells in one step, with no per-cell window sum.
+
+**Follow-ups**:
+- ~~`lsoa_oac` still weights each OA equally within an LSOA.~~ Done, by population rather than buildings: see the entry above.
+- Weighting by dwellings or population instead of buildings (see above) remains open.
+
 ## Investigation: IMD can't be re-mapped to other geometries
 
 **Why**: `imd_scores_pct` holds within-country percentiles per LSOA. We wanted the raw scores instead, so a
