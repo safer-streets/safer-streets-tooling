@@ -168,6 +168,11 @@ Overture S3 is unreachable, mirroring the existing tests.
   `no-matching-overload`) — fix types rather than widening those, using targeted `# ty: ignore[...]`.
 - **Line length is 120** (`[tool.ruff]`, `E501` ignored). Active ruff rules: `A, B, E, F, I, SIM, UP`
   (`D103` ignored in `tests/`).
+- **Defensive, but simple — simplicity wins.** Fail loudly on the failures that plausibly happen (a missing
+  input, a join that silently drops rows, published labels that don't reproduce) rather than producing
+  quietly wrong output. But don't guard every unlikely edge case: a check for a case the data or the code
+  already rules out (a divide-by-zero that can't happen, a value an extract already validates) costs
+  reading time for no benefit. When in doubt, leave the guard out and say why in the plan or the review.
 - **No comments explaining what the code does.** Only comment the non-obvious *why*.
 - **Keep documentation in step with the code.** Any change to the pipeline, CLI commands/flags, the
   dataset or transform-step set, the DAG, or developer-facing behaviour must update the docs in the same
