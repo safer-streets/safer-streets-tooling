@@ -1,8 +1,10 @@
 """``bh350eef_oa21`` + ``bh350eef_oac`` — the 2021 Output Area Classification on the BEAHIV grid.
 
 - ``bh350eef_oa21`` — one row per (cell, OA): ``spatial_id``, ``oa21cd``, ``overlap_area``, the area (m²) of
-  the OA inside the cell, and ``residential_buildings``, the number of Verisk residential or mixed-use
-  buildings whose footprint centroid lies in both the cell and the OA.
+  the OA inside the cell, ``residential_buildings``, the number of Verisk residential or mixed-use
+  buildings whose footprint centroid lies in both the cell and the OA, and ``residents``, the estimated
+  people living in them: ``residential_buildings`` times the OA's occupancy (its census usual residents
+  over its residential buildings).
 - ``bh350eef_oac`` — one row per cell with a home in it: ``spatial_id``, its OAC subgroup ``code`` (the group
   and supergroup are prefixes of it, and ``oac_classification`` decodes all three), ``diversity``, ``n_oa``,
   the number of OAs with homes in the cell, and ``embedding``, the cell's OAC input vector as a ``FLOAT[60]``
@@ -18,13 +20,17 @@ nearest group within it, then the nearest subgroup within that) against ``oac_ce
 uses the vectors only — no labels or centroids — as the weighted mean pairwise distance between the cell's
 OA vectors, sum_ij w_i w_j |x_i - x_j|: 0 for a cell inside one OA.
 
-The weights are the residential building counts, so an OA counts in proportion to the homes it has in the
-cell rather than the land: an area weight lets a cell covering only an OA's empty fringe (a park, a care
-home's grounds) take that OA's full character. The OAC describes residents, so where there are none there
-is nothing to describe: an OA with no homes in the cell takes no part in its vector, diversity or ``n_oa``,
-and a cell with no homes at all (~62% of them) has no row in ``bh350eef_oac``. The counts need the
-``buildings`` extract (Verisk, a licensed manual download): the step fails without it rather than
-producing an OAC for no cells.
+The weights are the estimated ``residents``, so an OA counts in proportion to the people it has in the cell
+rather than the land: an area weight lets a cell covering only an OA's empty fringe (a park, a care home's
+grounds) take that OA's full character. Scaling each building by its OA's occupancy means a home in an OA of
+large households counts for more than one in an OA of single-person flats. The population includes communal
+residents (care homes, student halls, prisons), who mostly live in buildings not tagged Residential, so they
+raise the occupancy of their OA's ordinary homes; the buildings data can't place them (see JOURNAL.md).
+
+The OAC describes residents, so where there are none there is nothing to describe: an OA with no homes in
+the cell takes no part in its vector, diversity or ``n_oa``, and a cell with no homes at all (~62% of them)
+has no row in ``bh350eef_oac``. The weights need the ``buildings`` extract (Verisk, a licensed manual download) and
+``residential_population`` (nomis): the step fails without either rather than weighting some other way.
 
 ``embedding`` keeps the vector itself, in the fixed-size float32 array DuckDB's ``vss`` HNSW index
 requires, so consumers can search for similar cells without repacking 60 columns. Parquet has no
@@ -51,6 +57,7 @@ OVERLAPS = f"{KEY}_oa21"
 OAC = f"{KEY}_oac"
 INPUTS = (KEY, "output_areas_2021", "oac_features", "oac_centroids")
 BUILDINGS = "buildings"
+POPULATION = "residential_population"
 
 # a Mixed Use building (typically a flat over a shop) still holds homes, so it counts as one
 RESIDENTIAL_USES = ("Residential", "Mixed Use")
@@ -64,7 +71,8 @@ def _available(con: duckdb.DuckDBPyConnection) -> bool:
 
 
 def build_overlaps(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
-    """Create ``bh350eef_oa21``: the area of every OA inside every cell it touches, and its residential buildings.
+    """Create ``bh350eef_oa21``: the area of every OA inside every cell it touches, its residential buildings
+    and their estimated residents.
 
     ``bh350eef`` has a row per (cell, police force), so a cell straddling two forces is joined twice with
     the same outline; ANY_VALUE keeps one of the identical areas. A cell that only touches an OA's
@@ -75,6 +83,11 @@ def build_overlaps(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
     residential building counts 0; the converse, a centroid in a (cell, OA) pair with no overlap area
     (~20 nationally, a centroid on a boundary the polygons disagree about), has no row to land in and is
     dropped.
+
+    ``residents`` is the pair's residential buildings times its OA's occupancy: the OA's usual residents over
+    all its residential buildings. The occupancy counts every residential building in the OA, including any
+    dropped above, so an OA's residents sum to its population (less that small remainder). A pair with homes in
+    an OA with no population gets a NULL, which ``build_oac`` rejects.
     """
     uses = ", ".join(f"'{use}'" for use in RESIDENTIAL_USES)
     con.execute(f"""
@@ -90,9 +103,18 @@ def build_overlaps(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
             FROM {BUILDINGS}
             WHERE map_simple_use IN ({uses})
             GROUP BY ALL
+        ), occupancy AS (
+            SELECT spatial_id AS oa21cd, (household_population + communal_population) / homes AS occupancy
+            FROM {POPULATION}
+            JOIN (SELECT oa21cd AS spatial_id, SUM(residential_buildings) AS homes FROM residential GROUP BY ALL)
+            USING (spatial_id)
         )
-        SELECT spatial_id, oa21cd, overlap_area, COALESCE(residential_buildings, 0)::INTEGER AS residential_buildings
-        FROM areas LEFT JOIN residential USING (spatial_id, oa21cd)
+        SELECT spatial_id, oa21cd, overlap_area,
+            COALESCE(residential_buildings, 0)::INTEGER AS residential_buildings,
+            IF(residential_buildings IS NULL, 0, residential_buildings * occupancy) AS residents
+        FROM areas
+        LEFT JOIN residential USING (spatial_id, oa21cd)
+        LEFT JOIN occupancy USING (oa21cd)
         ORDER BY spatial_id, oa21cd;
     """)
 
@@ -185,11 +207,13 @@ def build_oac(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
     _check_against_published(con, features, centroids)
 
     pairs = con.execute(f"""
-        SELECT spatial_id, oa21cd, residential_buildings::DOUBLE AS weight
+        SELECT spatial_id, oa21cd, residents AS weight
         FROM {OVERLAPS}
         WHERE residential_buildings > 0
         ORDER BY spatial_id, oa21cd
     """).df()
+    if pairs.weight.isna().any():
+        raise ValueError(f"{OAC}: {pairs.oa21cd[pairs.weight.isna()].nunique():,} OAs with homes have no population")
     oa = features.index.get_indexer(pairs.oa21cd)
     if (oa < 0).any():
         raise ValueError(f"{OAC}: {(oa < 0).sum():,} overlaps are with OAs that have no OAC features")
@@ -217,13 +241,16 @@ def build_oac(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
 def build(con: duckdb.DuckDBPyConnection, replace: bool) -> None:
     """Build ``bh350eef_oa21`` then ``bh350eef_oac``.
 
-    A no-op unless every OAC input extract is present; with those present but no ``buildings``, an error.
+    A no-op unless every OAC input extract is present; with those present but no ``buildings`` or
+    ``residential_population``, an error.
     """
     if not _available(con):
         print(f"  [beahiv_oac] needs {', '.join(INPUTS)} — skipping")
         return
     if not table_exists(con, BUILDINGS):
         raise ValueError(f"{OAC}: the {BUILDINGS} extract (Verisk) is needed for the residential building weights")
+    if not table_exists(con, POPULATION):
+        raise ValueError(f"{OAC}: the {POPULATION} extract (nomis, needs NOMIS_API_KEY) is needed for the weights")
     build_overlaps(con, replace)
     build_oac(con, replace)
 
@@ -237,9 +264,9 @@ STEP = TransformStep(
     build=build,
     outputs=outputs,
     grid=Grid.BEAHIV,
-    description="OAC on the BEAHIV grid: every cell x OA overlap (area and residential building count), and for "
-    "each cell with homes its OAC subgroup (its OAs' features averaged by residential buildings, classified "
-    "top-down), diversity, count of OAs with homes and that mean vector as an embedding array (cast to FLOAT[60] "
-    "after reading the parquet).",
-    extract_inputs=(*INPUTS, BUILDINGS, "oac"),
+    description="OAC on the BEAHIV grid: every cell x OA overlap (area, residential building count and estimated "
+    "residents: buildings x the OA's population per residential building), and for each cell with homes its OAC "
+    "subgroup (its OAs' features averaged by estimated residents, classified top-down), diversity, count of OAs "
+    "with homes and that mean vector as an embedding array (cast to FLOAT[60] after reading the parquet).",
+    extract_inputs=(*INPUTS, BUILDINGS, POPULATION, "oac"),
 )

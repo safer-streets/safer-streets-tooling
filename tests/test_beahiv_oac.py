@@ -55,6 +55,12 @@ BUILDINGS = pd.DataFrame(
     columns=[BEAHIV_ID, "oa21cd", "map_simple_use"],
 )
 HOMES = {COUNTED, ONE_SIDED, *HOMES_SOLE}
+RESIDENTIAL = BUILDINGS[BUILDINGS.map_simple_use.isin(beahiv_oac.RESIDENTIAL_USES)]
+
+# usual residents (household, communal); W00000003 has features but no cell, so it needs no population
+POPULATION = {"E00000001": (90, 10), "E00000002": (300, 0)}
+# each OA's residents per residential building, counting the building in a pair with no overlap
+OCCUPANCY = {oa: sum(pop) / (RESIDENTIAL.oa21cd == oa).sum() for oa, pop in POPULATION.items()}
 
 # two supergroups on a line, one group each; subgroup 1a1 sits *behind* supergroup 1 and 2a1 just past
 # the midpoint, so a point at x=4 is nearer supergroup 1 but nearer subgroup 2a1
@@ -69,7 +75,15 @@ def test_registered_on_the_beahiv_grid():
     step = BY_NAME["beahiv_oac"]
     assert step.grid is Grid.BEAHIV
     assert step.depends_on == ()
-    assert {KEY, "output_areas_2021", "oac_features", "oac_centroids", "buildings", "oac"} == set(step.extract_inputs)
+    assert {
+        KEY,
+        "output_areas_2021",
+        "oac_features",
+        "oac_centroids",
+        "buildings",
+        "residential_population",
+        "oac",
+    } == set(step.extract_inputs)
     assert step in STEPS
 
 
@@ -128,9 +142,13 @@ def test_cell_vectors_matches_brute_force_across_chunks(monkeypatch):
 # --- the step -------------------------------------------------------------------------------------
 
 
-def _connect(published: dict[str, str] | None, buildings: pd.DataFrame | None = BUILDINGS) -> duckdb.DuckDBPyConnection:
-    """The step's input tables as the transform imports them, with ``oac`` only when ``published`` is given
-    and ``buildings`` only when ``buildings`` is."""
+def _connect(
+    published: dict[str, str] | None,
+    buildings: pd.DataFrame | None = BUILDINGS,
+    population: dict[str, tuple[int, int]] | None = POPULATION,
+) -> duckdb.DuckDBPyConnection:
+    """The step's input tables as the transform imports them, with ``oac``, ``buildings`` and
+    ``residential_population`` only when ``published``, ``buildings`` and ``population`` are given."""
     try:
         con = duckdb_connector(writeable=True)
     except duckdb.HTTPException as e:  # extension download unavailable
@@ -153,6 +171,15 @@ def _connect(published: dict[str, str] | None, buildings: pd.DataFrame | None = 
     if buildings is not None:
         con.register("building_rows", buildings)
         con.execute("CREATE TABLE buildings AS SELECT * FROM building_rows")
+    if population is not None:
+        con.register(
+            "population_rows",
+            pd.DataFrame(
+                [(oa, *pop) for oa, pop in population.items()],
+                columns=["spatial_id", "household_population", "communal_population"],
+            ),
+        )
+        con.execute("CREATE TABLE residential_population AS SELECT * FROM population_rows")
     index_geometry_tables(con)  # as the transform does on import: repaired, labelled BNG, RTree-indexed
     return con
 
@@ -173,7 +200,7 @@ def built() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def test_overlaps_partition_each_oa(built):
     pairs, _ = built
-    assert list(pairs.columns) == ["spatial_id", "oa21cd", "overlap_area", "residential_buildings"]
+    assert list(pairs.columns) == ["spatial_id", "oa21cd", "overlap_area", "residential_buildings", "residents"]
     assert not pairs.duplicated(["spatial_id", "oa21cd"]).any()  # the repeated cells count once
     assert (pairs.overlap_area > 0).all()
     assert (pairs.overlap_area <= CELL_AREA * (1 + 1e-9)).all()
@@ -192,6 +219,16 @@ def test_overlaps_count_residential_buildings(built):
     assert set(pairs.spatial_id) == set(_OVERLAPS)  # the overlaps keep the cells without homes
 
 
+def test_residents_scale_buildings_by_occupancy(built):
+    pairs, _ = built
+    assert OCCUPANCY["E00000001"] != OCCUPANCY["E00000002"]  # or the scaling would cancel within a cell
+    np.testing.assert_allclose(pairs.residents, pairs.residential_buildings * pairs.oa21cd.map(OCCUPANCY))
+    residents = pairs.groupby("oa21cd").residents.sum()
+    assert residents["E00000002"] == pytest.approx(sum(POPULATION["E00000002"]))
+    # less the one building in a pair with no overlap, which is in the occupancy but has no row
+    assert residents["E00000001"] == pytest.approx(sum(POPULATION["E00000001"]) - OCCUPANCY["E00000001"])
+
+
 def test_cells_without_homes_have_no_oac(built):
     _, cells = built
     assert set(cells.index) == HOMES
@@ -199,11 +236,14 @@ def test_cells_without_homes_have_no_oac(built):
     assert NO_HOMES_SOLE not in cells.index  # inside one
 
 
-def test_weights_are_residential_buildings(built):
+def test_weights_are_estimated_residents(built):
     _, cells = built
     x1, x2 = np.array(FEATURES["E00000001"]), np.array(FEATURES["E00000002"])
-    np.testing.assert_allclose(cells.loc[COUNTED, "embedding"], 0.25 * x1 + 0.75 * x2, rtol=1e-6)
-    assert cells.loc[COUNTED, "diversity"] == pytest.approx(2 * 0.25 * 0.75 * np.linalg.norm(x1 - x2))
+    # 1 building in E00000001 and 3 in E00000002, each scaled by its OA's occupancy
+    r1, r2 = 1 * OCCUPANCY["E00000001"], 3 * OCCUPANCY["E00000002"]
+    w1, w2 = r1 / (r1 + r2), r2 / (r1 + r2)
+    np.testing.assert_allclose(cells.loc[COUNTED, "embedding"], w1 * x1 + w2 * x2, rtol=1e-6)
+    assert cells.loc[COUNTED, "diversity"] == pytest.approx(2 * w1 * w2 * np.linalg.norm(x1 - x2))
     # an OA with no homes in the cell takes no part, however much of the cell it covers
     one_sided = cells.loc[ONE_SIDED]
     assert (one_sided.n_oa, one_sided.diversity) == (1, 0)
@@ -228,7 +268,7 @@ def test_oac_per_cell(built):
     assert list(shared.index) == [COUNTED]
     x1, x2 = np.array(FEATURES["E00000001"]), np.array(FEATURES["E00000002"])
     for cell, row in shared.iterrows():
-        n = homes[homes.spatial_id == cell].set_index("oa21cd").residential_buildings
+        n = homes[homes.spatial_id == cell].set_index("oa21cd").residents
         w1, w2 = n["E00000001"] / n.sum(), n["E00000002"] / n.sum()
         assert row.diversity == pytest.approx(2 * w1 * w2 * np.linalg.norm(x1 - x2))
         assert row.code == beahiv_oac.classify((w1 * x1 + w2 * x2)[None], CENTROIDS)[0]
@@ -258,6 +298,18 @@ def test_fails_when_published_labels_are_not_reproduced():
 def test_fails_without_the_buildings_extract():
     con = _connect(PUBLISHED, buildings=None)
     with pytest.raises(ValueError, match="buildings extract"):
+        beahiv_oac.build(con, True)
+
+
+def test_fails_without_the_population_extract():
+    con = _connect(PUBLISHED, population=None)
+    with pytest.raises(ValueError, match="residential_population extract"):
+        beahiv_oac.build(con, True)
+
+
+def test_fails_when_an_oa_with_homes_has_no_population():
+    con = _connect(PUBLISHED, population={"E00000001": POPULATION["E00000001"]})
+    with pytest.raises(ValueError, match="1 OAs with homes have no population"):
         beahiv_oac.build(con, True)
 
 

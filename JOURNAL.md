@@ -7,6 +7,57 @@ Write the entry as part of the change, not after the fact.
 
 <!-- New entries go directly below this line. -->
 
+## OAC on the BEAHIV grid weighted by estimated residents (`bh350eef_oa21.residents`)
+
+**Why**: `bh350eef_oac` weighted each (cell, OA) pair by its residential building count, which treats every
+home as holding the same number of people. Occupancy varies a lot between OAs (family houses against
+single-person flats), so in a cell that straddles two OAs, the OA with more people per home was
+under-weighted.
+
+**What**: `bh350eef_oa21` gains `residents`: `residential_buildings` × the OA's occupancy, where occupancy
+is the OA's usual residents (`household_population + communal_population` from `residential_population`)
+divided by all its residential buildings in `buildings`. `bh350eef_oac` now uses `residents` as its
+weights. `residential_population` joins the step's `extract_inputs`. With the OAC inputs present, the step
+fails without the population extract, and fails if any OA with homes has no population. Also adds a
+"defensive, but simple" rule to AGENTS.md.
+
+**Design decisions**:
+- **Only cells that straddle OAs change.** Weights are normalised within each cell, so a single OA's
+  occupancy cancels out: a cell inside one OA still takes that OA's vector exactly, and which cells have a
+  row is unchanged.
+- **The occupancy denominator counts every residential building in the OA**, straight from `buildings`
+  rather than by summing `bh350eef_oa21.residential_buildings`. That sum misses the ~764 buildings whose
+  centroid falls in a (cell, OA) pair with no overlap row, and the occupancy should be the OA's true
+  people-per-home. So an OA's `residents` sum to its population less that small remainder.
+- **Total population, communal included**, as the change asked for, and consistent with `lsoa21cd_oac`
+  (which weights each OA by the same total, with no building term). This carries a known bias. Communal
+  residents (care homes, student halls, prisons, barracks: ~1.04m people) mostly don't live in buildings
+  tagged Residential, so they are spread over their OA's ordinary homes and raise those homes' occupancy.
+  The bias is confined to cells straddling such an OA. Getting communal residents right was considered and
+  rejected for now, because the buildings data can't place them:
+  - Verisk's only communal class is `map_use = 'Institutional accommodation'` (17,564 buildings in 6,405
+    OAs; `map_simple_use` Non Residential, so it already carries no weight). Neither `premise_use` nor
+    `premise_type` splits it further.
+  - It lines up poorly with the census. Only ~34% of communal residents live in an OA with an institutional
+    building (295k of the 750k in OAs with 50+ communal residents, where only 1,202 of the 3,930 OAs have
+    one). Meanwhile, 2,868 OAs have an institutional building but no communal residents. The rest are
+    presumably in buildings tagged Residential (e.g. purpose-built student flats), Educational, Health or
+    Defence.
+  - So assigning communal residents to institutional buildings would need a fallback for two-thirds of
+    them. Rejected: household-only occupancy (household residents ÷ homes). It removes the distortion and
+    is simpler, but it departs from the total population the change asked for and that `lsoa21cd_oac`
+    uses.
+- **Kept `residential_buildings` alongside `residents`.** It is the observed count; `residents` is derived
+  from it, and consumers may want either.
+- **No divide-by-zero guard.** Occupancy is only used for a pair with homes, whose OA therefore has at least
+  one residential building. The missing-population check stays: without it, a missing population would be
+  a NULL weight that quietly drops pairs.
+
+**Follow-ups**:
+- Communal residents inflate the occupancy of homes in their OA (see above). If cells near care homes, halls
+  or prisons look wrong, the cheapest fix is household-only occupancy. Placing communal residents in
+  buildings would need a better communal-establishment source than Verisk's `Institutional accommodation`.
+
 ## OAC per LSOA weighted by population (`lsoa21cd_oac`)
 
 **Why**: `lsoa_oac` weighted every OA in an LSOA equally, which the step's docstring flagged as a stand-in

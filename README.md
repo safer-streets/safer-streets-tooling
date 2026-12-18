@@ -292,6 +292,7 @@ flowchart LR
     bh350eef --> bh350eef_oa21
     output_areas_2021 --> bh350eef_oa21
     buildings --> bh350eef_oa21
+    residential_population --> bh350eef_oa21
     bh350eef_oa21 --> bh350eef_oac
     oac_features --> bh350eef_oac
     oac_centroids --> bh350eef_oac
@@ -438,8 +439,10 @@ The `beahiv_oac` transform step puts the classification on the BEAHIV grid, for 
 touches (~1.44m cells from the `bh350eef` extract, not just the crime cells the other BEAHIV steps use):
 
 - `bh350eef_oa21` — one row per (cell, OA): `spatial_id`, `oa21cd`, `overlap_area`, the m² of the OA
-  inside the cell, and `residential_buildings`, the number of Verisk `buildings` classed Residential or
-  Mixed Use whose footprint centroid lies in both the cell and the OA.
+  inside the cell, `residential_buildings`, the number of Verisk `buildings` classed Residential or
+  Mixed Use whose footprint centroid lies in both the cell and the OA, and `residents`, the estimated
+  people living in them: `residential_buildings` times the OA's occupancy (its `residential_population`
+  usual residents, household and communal, divided by all its residential buildings).
 - `bh350eef_oac` — one row per cell with a home in it (~549k): `spatial_id`, its OAC subgroup `code`
   (decode it with `oac_classification`; the group and supergroup are prefixes), `diversity`, `n_oa` (the
   number of OAs with homes in the cell) and `embedding`, the cell's vector as a 60-element float32 array.
@@ -451,13 +454,17 @@ published E&W label; the step checks that against `oac` when that table is prese
 differs. `diversity` uses the vectors only, not labels: the weighted mean pairwise distance between the
 cell's OA vectors (0 for a cell inside one OA).
 
-The weights are the `residential_buildings` counts, so an OA counts by the homes it has in the cell, not
-by its land. Area weights would treat an OA's population as spread evenly over it, so a cell overlapping
-only the empty part of an OA (e.g. a care home's grounds) would take on its full character. The OAC
+The weights are the estimated `residents`, so an OA counts by the people it has in the cell, not by its
+land. Scaling each home by its OA's occupancy means a home in an OA of large households counts for more
+than one in an OA of single-person flats. Communal residents (care homes, student halls, prisons) are
+included but mostly live in buildings not tagged Residential, so they inflate the occupancy of their OA's
+ordinary homes. Verisk's `Institutional accommodation` class is too patchy to place them (see
+[JOURNAL.md](JOURNAL.md)). Area weights would treat an OA's population as spread evenly over it, so a
+cell overlapping only the empty part of an OA (e.g. a care home's grounds) would take on its full character. The OAC
 describes residents, so an OA with no homes in the cell takes no part in it, and a cell with no homes at
 all (~62% of them) has no OAC: no row in `bh350eef_oac`, though its overlaps stay in `bh350eef_oa21`. The
-counts need the `buildings` extract (Verisk, a licensed manual download): with the OAC inputs present but
-no `buildings`, the step fails.
+weights need the `buildings` extract (Verisk, a licensed manual download) and `residential_population`
+(nomis, needs `NOMIS_API_KEY`): with the OAC inputs present but either of those missing, the step fails.
 
 `embedding` is there for similarity search, e.g. with DuckDB's `vss` HNSW index. Parquet has no fixed-size
 array type, so the column reads back from the parquet as `FLOAT[]`; cast it before building an index:
@@ -606,7 +613,7 @@ each exposing a `STEP`. Each step writes the relations it produces out as parque
 | `beahiv_descriptions` | [beahiv_descriptions.py](src/safer_streets_tooling/transform/beahiv_descriptions.py) | `beahiv` | `bh350eef_descriptions` (`short_location`, `description` + the named components, including `retail_centre`) | `beahiv_lookups`, `beahiv_geogs` |
 | `beahiv_osm_landuse` | [beahiv_osm_landuse.py](src/safer_streets_tooling/transform/beahiv_osm_landuse.py) | `beahiv` | `bh350eef_osm_landuse_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
 | `beahiv_osm_buildings` | [beahiv_osm_buildings.py](src/safer_streets_tooling/transform/beahiv_osm_buildings.py) | `beahiv` | `bh350eef_osm_buildings_lookup` (`spatial_id`, `osm_id`, `overlap_area`, `category`) | `beahiv_counts` |
-| `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`, `residential_buildings`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — every cell an OA touches (the OAC only where it has homes), not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
+| `beahiv_oac` | [beahiv_oac.py](src/safer_streets_tooling/transform/beahiv_oac.py) | `beahiv` | `bh350eef_oa21` (`spatial_id`, `oa21cd`, `overlap_area`, `residential_buildings`, `residents`), `bh350eef_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — every cell an OA touches (the OAC only where it has homes), not just the crime cells; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 | `lsoa_oac` | [lsoa_oac.py](src/safer_streets_tooling/transform/lsoa_oac.py) | `ons` | `lsoa21cd_oac` (`spatial_id`, `code`, `diversity`, `n_oa`, `embedding`) — each LSOA's population-weighted mean OAC vector and its class, and the population-weighted mean OAC distance between its distinct pairs of OAs; see [OAC on the BEAHIV grid](#oac-on-the-beahiv-grid) | — |
 
 ### Spatial units
